@@ -13,6 +13,7 @@ from moonmind.omnigent.harness_platform.host_classes import LaunchPolicy
 from moonmind.omnigent.host_services.docker_backend import DockerCommandBackend
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.security.egress import OMNIGENT_EGRESS_PROFILE, attest_docker_egress
+from moonmind.security.operator_admission import login_mode_enabled
 
 
 class OmnigentEgressService:
@@ -28,6 +29,12 @@ class OmnigentEgressService:
         request: AgentExecutionRequest,
         launch_policy: LaunchPolicy,
     ) -> dict[str, Any]:
+        if login_mode_enabled():
+            # The deployment bridge cannot attest isolation between hosts.
+            raise HarnessPlatformError(
+                "login requires an isolated host network; shared Omnigent egress is not sufficient",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            )
         expected = str(launch_policy.network.get("egressPolicyRef") or "")
         if expected != OMNIGENT_EGRESS_PROFILE.ref:
             raise HarnessPlatformError(

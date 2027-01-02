@@ -22,7 +22,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -301,9 +301,13 @@ def cmd_ensure(args, env) -> int:
         if prefer_requested and _running_controller_image(identity["project"]) == image:
             _print_refresh_receipt(refreshed=False, image=image)
             return 0
+        sources, lines = _desktop_rebind(state_dir, getattr(args, "repo", None), identity)
         _write_controller_compose(
-            compose_file, _retargeted_controller_lines(compose_file, image)
+            compose_file, _retargeted_controller_lines(compose_file, image, lines=lines)
         )
+        if sources:
+            identity["repo"] = sources["repo"]
+            write_identity(state_dir, identity)
         record_controller_image(state_dir, requested=args.image, pinned=image)
         _ensure_identity_network(identity)
         code = _compose_up(state_dir, identity["project"], "--pull", "never")
@@ -352,7 +356,7 @@ def _is_compose_owned(identity: dict | None) -> bool:
 
 
 def _retargeted_controller_lines(
-    compose_file: Path, image: str, *, deadline=None
+    compose_file: Path, image: str, *, deadline=None, lines: list[str] | None = None
 ) -> list[str]:
     """The installed controller Compose file, running ``image``'s controller.
 
@@ -364,7 +368,8 @@ def _retargeted_controller_lines(
     if (_is_compose_owned(load_identity(compose_file.parent))
             and not controller_image_supports_compose_ownership(image, deadline=deadline)):
         raise RuntimeError("Compose-owned controller cannot be replaced by an updater without safe self-exclusion")
-    lines = _client_bind_lines(compose_file.read_text(encoding="utf-8").splitlines())
+    if lines is None:
+        lines = _client_bind_lines(compose_file.read_text(encoding="utf-8").splitlines())
     image_lines = [
         index for index, line in enumerate(lines) if line.startswith("    image:")
     ]
@@ -754,6 +759,11 @@ def recover_identity(state_dir: Path, *, deadline=None) -> dict:
     identity = describe_installation(
         state_dir, **({"deadline": deadline} if deadline is not None else {})
     )["identity"]
+    write_identity(state_dir, identity)
+    return identity
+
+
+def write_identity(state_dir: Path, identity: dict) -> None:
     # This metadata contains no credential. Host callers must be able to read
     # it after recovery runs with the controller's root-owned state authority.
     temporary = None
@@ -771,7 +781,6 @@ def recover_identity(state_dir: Path, *, deadline=None) -> dict:
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
-    return identity
 
 
 def cmd_recover_identity(args, env) -> int:
@@ -784,8 +793,96 @@ def cmd_recover_identity(args, env) -> int:
     return 0
 
 
+def _desktop_rebind(
+    state_dir: Path, repo: str | None, identity: dict
+) -> tuple[dict | None, list[str] | None]:
+    """Recognize the default Compose bind pair when switching Docker clients.
+
+    The host verifies the actual checkout before starting the refresh helper.
+    Inside that helper Docker's own mount table supplies the client spelling.
+    Old native Windows manifests contain unescaped backslashes and cannot be
+    parsed by Compose. Replace only the generated path lines, preserving
+    the installed user, network, ports and other deployment settings.
+    """
+    recorded = identity.get("repo") or ""
+    drive = mounts_mod.drive_path(recorded)
+    if not drive or not repo or not _is_compose_owned(identity):
+        return None, None
+    if repo == "/deployment" and state_dir == Path("/var/lib/moonmind-controller"):
+        observed = json.loads(
+            _checked_capture(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{json .Mounts}}",
+                    os.environ["HOSTNAME"],
+                ]
+            )
+        )
+        binds = {
+            m["Destination"]: mounts_mod.daemon_visible_host_path(m["Source"])
+            for m in observed
+            if m.get("Type") == "bind"
+        }
+        current = binds[repo]
+        state = binds[str(state_dir)]
+        if not mounts_mod.possible_drive_alias(current, recorded):
+            raise RuntimeError(
+                "Controller helper mounted a different deployment checkout"
+            )
+    else:
+        local = (
+            Path(f"{drive.parts[0]}:/", *drive.parts[1:])
+            if os.name == "nt"
+            else Path(mounts_mod.WSL_DRIVE_ROOT / drive)
+        )
+        if not local.is_dir() or not local.samefile(repo):
+            return None, None
+        if not default_state_dir(local).samefile(state_dir):
+            return None, None
+        current = mounts_mod.daemon_visible_host_path(str(local))
+        state = str(PurePosixPath(current) / "deploy/state/controller")
+    if current == recorded:
+        return None, None
+    sep = "\\" if "\\" in recorded else "/"
+    original = sep.join((recorded, "deploy", "state", "controller"))
+    lines = (
+        (state_dir / "controller-compose.yaml").read_text(encoding="utf-8").splitlines()
+    )
+
+    def path_lines(root, source):
+        quoted = f'"{root}"' if "\\" in root else json.dumps(root)
+        return (
+            f"      MOONMIND_CONTROLLER_TARGET_REPO: {quoted}",
+            f"      - {source}:/var/lib/moonmind-controller",
+            f"      - {root}:{root}:ro",
+        )
+
+    # A previous attempt may have written the new file just before stopping.
+    before, after = path_lines(recorded, original), path_lines(current, state)
+    if state != str(PurePosixPath(current) / "deploy/state/controller") or not any(
+        all(lines.count(line) == 1 for line in group) for group in (before, after)
+    ):
+        raise RuntimeError(
+            "Controller repair could not verify the original deployment binds"
+        )
+    replacements = dict(zip(before, after, strict=True))
+    return {"repo": current, "state": state}, [
+        replacements.get(line, line) for line in lines
+    ]
+
+
 def cmd_describe_installation(args, env) -> int:
-    print(json.dumps(describe_installation(Path(args.state_dir).resolve())), flush=True)
+    state_dir = Path(args.state_dir).resolve()
+    identity = load_identity(state_dir) or {}
+    sources, _ = _desktop_rebind(state_dir, args.repo, identity)
+    result = (
+        {"identity": identity, "bindSources": sources}
+        if sources
+        else describe_installation(state_dir)
+    )
+    print(json.dumps(result), flush=True)
     return 0
 
 
@@ -892,7 +989,7 @@ def ensure_identity(
     identity = {
         "project": project,
         "port": int(resolved_port),
-        "repo": str(repo),
+        "repo": mounts_mod.daemon_visible_host_path(str(repo)),
         "recordedAt": int(time.time()),
     }
     if existing and existing.get("hostPort") and port is None:
@@ -1323,6 +1420,7 @@ def render_compose_file(
     """
     state_src = state_source or mounts_mod.resolve_bind_source(str(state_dir))
     repo_src = repo_source or mounts_mod.resolve_bind_source(str(repo))
+    repo_target = mounts_mod.daemon_visible_host_path(str(repo))
     project_name = project or project_for_repo(repo)
     process = (
         f"    entrypoint: {APPLICATION_CONTROLLER_ENTRYPOINT}\n"
@@ -1363,12 +1461,12 @@ services:
       MOONMIND_CONTROLLER_STATE_DIR: /var/lib/moonmind-controller
       MOONMIND_CONTROLLER_PORT: "{port}"
       MOONMIND_CONTROLLER_SECRET_FILE: /var/lib/moonmind-controller/secrets/controller-bearer
-      MOONMIND_CONTROLLER_TARGET_REPO: "{repo}"
+      MOONMIND_CONTROLLER_TARGET_REPO: {json.dumps(repo_target)}
 {target_project_env}    ports:
       - "127.0.0.1:{host_port or port}:{port}"
     volumes:
       - {state_src}:/var/lib/moonmind-controller
-      - {repo_src}:{repo}:ro
+      - {repo_src}:{repo_target}:ro
       - /var/run/docker.sock:/var/run/docker.sock
     labels:
       moonmind.controller.managed: "true"
@@ -1657,6 +1755,52 @@ def cmd_status(args, env) -> int:
     return 0
 
 
+def cmd_resource_activation(args, env) -> int:
+    """Host operator entry point; sends only the request to the local owner."""
+    _ensure_outside_controller(env)
+    state_dir = Path(args.state_dir).resolve()
+    identity = load_identity(state_dir)
+    if not identity or args.controller_url:
+        raise RuntimeError("Resource activation requires the recorded local controller")
+    if Path(identity["repo"]).resolve() != Path(args.repo).resolve():
+        raise RuntimeError("Resource activation deployment identity does not match")
+    port = identity.get("hostPort") or identity.get("port")
+    if not isinstance(port, int) or not 0 < port < 65536:
+        raise RuntimeError("Controller loopback endpoint unavailable")
+    payload = json.loads(Path(args.request).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("stack") != args.stack:
+        raise RuntimeError("Resource activation request must name the selected stack")
+    from resource_activation import validate_request
+    validate_request(payload)
+    apply = args.command == "resource-apply"
+    if apply:
+        record_mod.check_operation_id(payload.get("operationId"))
+    endpoint = f"http://127.0.0.1:{port}"
+    secret = _secret_path(state_dir).read_text(encoding="utf-8").strip()
+    if "resource-activation" not in controller_capabilities(endpoint, secret):
+        raise RuntimeError("Installed controller lacks resource activation support")
+    # Do not send the bearer through an ambient proxy or arbitrary URL.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    route = "apply" if apply else "plan"
+    request = urllib.request.Request(f"{endpoint}/v1/runtime-resources/{route}",
+        data=json.dumps(payload).encode(), method="POST",
+        headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"})
+    try:
+        with opener.open(request, timeout=120) as response:
+            result = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        print(exc.read().decode(errors="replace"), file=sys.stderr)
+        return 1
+    except (OSError, TimeoutError):
+        if apply:
+            print("Apply acknowledgment unavailable; observe or resubmit the same operationId, never a new id.", file=sys.stderr)
+        else:
+            print("Plan unavailable", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return 1 if result.get("status") == "failed" else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1677,6 +1821,8 @@ def build_parser() -> argparse.ArgumentParser:
         "recover-identity",
         "describe-installation",
         "handoff",
+        "resource-plan",
+        "resource-apply",
     ):
         child = sub.add_parser(name, parents=[common])
         child.add_argument("--repo", default=None, help="Target MoonMind checkout.")
@@ -1707,6 +1853,8 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="MoonMind Compose project that owns the API link network.",
         )
+        if name in ("resource-plan", "resource-apply"):
+            child.add_argument("--request", required=True, help="JSON resource activation request file")
         if name == "ensure":
             child.add_argument(
                 "--prefer-requested",
@@ -1766,6 +1914,8 @@ def main(argv=None, env=None) -> int:
         "recover-identity": cmd_recover_identity,
         "describe-installation": cmd_describe_installation,
         "handoff": cmd_handoff,
+        "resource-plan": cmd_resource_activation,
+        "resource-apply": cmd_resource_activation,
     }
     return commands[args.command](args, marker)
 

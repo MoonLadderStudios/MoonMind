@@ -2263,6 +2263,7 @@ def test_production_apply_delegates_omnigent_selection_and_migration(
                     "storage-transfer-budget",
                     "journal-consumer-topology",
                     "compose-owned-controller",
+                    "resource-activation",
                 ]
                 if args[-2] == "--omnigent-select":
                     assert "up" not in phase

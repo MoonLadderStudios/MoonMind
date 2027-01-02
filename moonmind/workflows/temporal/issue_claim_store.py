@@ -127,6 +127,22 @@ class IssueClaimStore:
             ).scalar_one_or_none()
             return ClaimReceipt.from_row(row) if row else None
 
+    async def pending_publication_for_issue(self, repository: str, issue_number: int) -> ClaimReceipt | None:
+        """A saved review handoff remains pending even when its lease expires."""
+        async with self.sessions() as session:
+            rows = (await session.execute(
+                select(GitHubIssueClaim).where(
+                    GitHubIssueClaim.repository == repository.casefold(),
+                    GitHubIssueClaim.issue_number == issue_number,
+                    GitHubIssueClaim.released.is_(False),
+                )
+            )).scalars().all()
+            for row in rows:
+                records = row.finalization_json or {}
+                if records.get("publication") and not records.get("publication_review"):
+                    return ClaimReceipt.from_row(row)
+        return None
+
     async def for_execution(self, owner: str) -> ClaimReceipt | None:
         """Resolve a controlling parent only from Temporal's recorded ancestry."""
         own = await self.get(owner)
@@ -240,10 +256,12 @@ class IssueClaimStore:
                 return True
 
     async def record_finalization(
-        self, owner: str, phase: str, value: dict[str, Any]
+        self, owner: str, phase: str, value: dict[str, Any], *,
+        publication_review_eligible: bool = False,
+        publication_gap: dict[str, Any] | None = None,
     ) -> None:
         """Pin terminal intent, plan, confirmed observation, and released result."""
-        if phase not in {"intent", "plan", "observation", "result"}:
+        if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent"}:
             raise ValueError("Unknown claim finalization phase")
         async with self.locked(owner) as row:
             receipts = dict(row.finalization_json or {})
@@ -251,7 +269,37 @@ class IssueClaimStore:
                 raise ValueError(
                     "claim_finalization_conflict: release evidence is immutable"
                 )
+            if phase == "publication" and phase not in receipts:
+                if (
+                    not row.confirmed or row.released or row.ownership_ended
+                    or value.get("attemptId") != row.attempt_id
+                    or value.get("repository") != row.repository
+                    or value.get("issueNumber") != row.issue_number
+                ):
+                    raise ValueError("claim_publication_conflict: candidate has no controlling reservation")
+            if phase in {"publication_gate", "publication_review", "publication_label_intent"} and value != receipts.get("publication"):
+                raise ValueError("claim_publication_conflict: review does not match the recorded candidate")
             receipts[phase] = value
+            if phase == "publication" and publication_review_eligible:
+                # Store the positive review gate atomically with accepted
+                # identity. A previously unavailable gate may be confirmed
+                # later, but an accepted identity never changes.
+                receipts["publication_gate"] = value
+            if publication_gap:
+                if phase != "publication" or (
+                    publication_gap.get("prUrl"), publication_gap.get("headSha")
+                ) != (value.get("prUrl"), value.get("headSha")):
+                    raise ValueError("claim_publication_conflict: verification gap targets another candidate")
+                previous_gap = receipts.get("publication_gap") or {}
+                # Same-revision sparse retries cannot erase previously learned
+                # obligations. Authoritative disclosure may later clear them.
+                receipts["publication_gap"] = {
+                    **publication_gap,
+                    "remainingRequirements": list(dict.fromkeys([
+                        *(previous_gap.get("remainingRequirements") or ()),
+                        *publication_gap["remainingRequirements"],
+                    ]))[:20],
+                }
             row.finalization_json = receipts
 
     async def confirm_comment_update(self, owner: str, body: str) -> None:
@@ -557,18 +605,16 @@ async def reconcile_claim_comment(
     shared-write authority, so a contender must not block it. Blocking here
     deadlocked release: the finalizer reconciles before it can withdraw.
     """
-    listed = await service.list_issue_comments(
-        repo=receipt.repository, issue_number=receipt.issue_number
+    comments = await read_claim_comments(
+        service, receipt.repository, receipt.issue_number
     )
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("read_failure: claim comment update cannot be reconciled")
     comment_id = inspect_claim_comments(
-        receipt, listed["comments"], block_on_contenders=False
+        receipt, comments, block_on_contenders=False
     )
     if not comment_id:
         raise ValueError("claim_evidence_conflict: announced comment disappeared")
     observed = next(
-        item for item in listed["comments"] if str(item.get("id")) == comment_id
+        item for item in comments if str(item.get("id")) == comment_id
     )
     await store.confirm_comment_update(receipt.owner, str(observed.get("body") or ""))
     return await store.get(receipt.owner)
@@ -592,18 +638,16 @@ async def publish_claim_comment(
             lease_renewed_at=admitted.lease_renewed_at, lease_expires_at=admitted.lease_expires_at))
     block = not is_withdrawal(body)
     # Finish any acknowledged-by-GitHub update before accepting a new intent.
-    listed = await service.list_issue_comments(
-        repo=receipt.repository, issue_number=receipt.issue_number
+    comments = await read_claim_comments(
+        service, receipt.repository, receipt.issue_number
     )
-    if not listed.get("ok") or not isinstance(listed.get("comments"), list):
-        raise ValueError("read_failure: claim comment update cannot be reconciled")
     comment_id = inspect_claim_comments(
-        receipt, listed["comments"], block_on_contenders=block
+        receipt, comments, block_on_contenders=block
     )
     if not comment_id:
         raise ValueError("claim_evidence_conflict: announced comment disappeared")
     observed = next(
-        item for item in listed["comments"] if str(item.get("id")) == comment_id
+        item for item in comments if str(item.get("id")) == comment_id
     )
     await store.confirm_comment_update(receipt.owner, str(observed.get("body") or ""))
     await store.prepare_comment_update(receipt.owner, body)
@@ -611,23 +655,23 @@ async def publish_claim_comment(
 
     async def readback() -> str:
         current = await store.get(receipt.owner)
-        listed = await service.list_issue_comments(
-            repo=receipt.repository, issue_number=receipt.issue_number
-        )
-        if not listed.get("ok") or not isinstance(listed.get("comments"), list):
+        try:
+            comments = await read_claim_comments(
+                service, receipt.repository, receipt.issue_number
+            )
+        except ValueError as exc:
             raise ValueError(
-                "read_failure: claim comment update is unconfirmed; "
-                f"{listed.get('summary') or listed.get('reasonCode') or 'comment read unavailable'}"
+                f"{exc}; claim comment update is unconfirmed"
                 + (
                     f"; first update outcome: {first_update_failure}"
                     if first_update_failure
                     else ""
                 )
-            )
-        inspect_claim_comments(current, listed["comments"], block_on_contenders=block)
+            ) from exc
+        inspect_claim_comments(current, comments, block_on_contenders=block)
         return next(
             str(item.get("body") or "")
-            for item in listed["comments"]
+            for item in comments
             if str(item.get("id")) == comment_id
         )
 

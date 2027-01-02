@@ -1474,6 +1474,15 @@ def build_default_activity_catalog(
             retries=_activity_retries(max_attempts=1, max_interval_seconds=60),
         ),
         TemporalActivityDefinition(
+            activity_type="agent_runtime.storage_pressure",
+            family="agent_runtime",
+            capability_class="agent_runtime",
+            task_queue=agent_runtime_control_task_queue,
+            fleet=AGENT_RUNTIME_FLEET,
+            timeouts=TemporalActivityTimeouts(30, 60),
+            retries=_activity_retries(max_attempts=3, max_interval_seconds=10),
+        ),
+        TemporalActivityDefinition(
             activity_type="agent_runtime.cleanup_managed_runtime_files",
             family="agent_runtime",
             capability_class="agent_runtime",

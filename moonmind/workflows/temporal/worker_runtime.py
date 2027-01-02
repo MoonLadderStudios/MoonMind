@@ -1999,6 +1999,16 @@ def _build_runtime_planner():
                     step_entry,
                     include_type=is_agent_runtime_step or "source" in step_entry,
                 )
+                # Dispatch accepts exact operator-admitted arguments only. The
+                # planner's preset/type provenance belongs to node metadata,
+                # not the strict tool input schema or GitHub authorization.
+                dispatch_step_metadata = (
+                    step_metadata_inputs
+                    if not is_agent_runtime_step and step_tool_name == "github.dispatch_workflow"
+                    else {}
+                )
+                if dispatch_step_metadata:
+                    step_metadata_inputs = {}
                 step_skill_evidence: dict[str, Any] = {}
                 if is_agent_runtime_step:
                     step_tool_inputs, step_skill_evidence = (
@@ -2171,6 +2181,8 @@ def _build_runtime_planner():
                             ),
                         },
                         "inputs": step_node_inputs,
+                        **({"options": {"authoredStepMetadata": dispatch_step_metadata}}
+                           if dispatch_step_metadata else {}),
                     }
                 )
 
@@ -3183,6 +3195,9 @@ def _register_fleet_tool_handlers(
         )
 
         register_gitlab_merge_request_tool_handler(dispatcher)
+        from moonmind.workflows.skills.github_dispatch import register_github_dispatch_tool_handler
+
+        register_github_dispatch_tool_handler(dispatcher)
     if fleet in _STORY_OUTPUT_TOOL_FLEETS:
 
         async def _read_story_output_artifact(artifact_ref: str) -> bytes:

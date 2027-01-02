@@ -35,6 +35,8 @@ from moonmind.omnigent.secret_resolution import ScopedSecretBundle
 from moonmind.provider_profiles.codex_configuration import OAUTH_CONFIGURATION_ENV
 from moonmind.provider_profiles.ownership import load_own_profile
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
+from moonmind.security.operator_admission import login_mode_enabled
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, recorded_owner_id
 from moonmind.workflows.temporal.runtime.command_runner import run_runtime_command
 
 
@@ -1673,6 +1675,32 @@ async def load_profile_credential_home(
 
     async with session_factory() as session:
         profile = await load_own_profile(session, profile_id)
+        if profile is not None and (
+            login_mode_enabled() or recorded_owner_id(getattr(profile, "owner_id", None)) != OPERATOR_OWNER_ID
+        ):
+            from api_service.services.provider_profile_service import owned_credential_volume
+
+            volume = str(profile.volume_ref or "").strip()
+            target = str(profile.volume_mount_path or "").strip()
+            if (
+                (login_mode_enabled() and recorded_owner_id(profile.owner_id) == OPERATOR_OWNER_ID)
+                or not volume
+                or not target
+                or await owned_credential_volume(
+                    session,
+                    owner_id=recorded_owner_id(profile.owner_id),
+                    runtime_id=profile.runtime_id,
+                    profile_id=profile_id,
+                    requested=volume,
+                ) != volume
+                or (selected_home is not None and (
+                    selected_home.volumeRef != volume or selected_home.targetPath != target
+                ))
+            ):
+                raise HarnessPlatformError(
+                    "selected enrollment does not match the owner's credential home",
+                    code=HarnessPlatformFailure.OMNIGENT_PROVIDER_PROFILE_INCOMPATIBLE,
+                )
     if profile is None:
         raise HarnessPlatformError(
             "Provider Profile disappeared after lease acquisition",

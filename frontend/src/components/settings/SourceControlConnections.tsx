@@ -40,6 +40,7 @@ const PERMISSION_CHOICES = [
   },
   { key: 'merge_request', label: 'Allow merging pull requests', operations: ['merge_request'] },
   { key: 'projects', label: 'Allow project board updates', operations: ['projects'] },
+  { key: 'actions_dispatch', label: 'Allow GitHub Actions workflow dispatch (Actions write)', operations: ['actions_dispatch'] },
 ] as const;
 type PermissionEdits = Partial<Record<(typeof PERMISSION_CHOICES)[number]['key'], boolean>>;
 // Settings drafts owned by the detail pane; switching panes replaces only these.
@@ -163,6 +164,7 @@ function permissionSummary(connection: Connection): string {
     labels.push('merge pull requests');
   }
   if (operations.includes('projects')) labels.push('project boards');
+  if (operations.includes('actions_dispatch')) labels.push('Actions dispatch');
   return labels.length === 1 && labels[0] === 'read' ? 'read only' : labels.join(', ');
 }
 
@@ -189,7 +191,7 @@ function PermissionFields({ current, edits, onChange, showMerge, disabled }: {
   disabled: boolean;
 }) {
   return PERMISSION_CHOICES.map(({ key, label }) => {
-    if (key === 'merge_request' && !showMerge) return null;
+    if ((key === 'merge_request' || key === 'actions_dispatch') && !showMerge) return null;
     const saved = key === 'publish' ? canPublish(current) : current.includes(key);
     return (
       <label key={key} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">

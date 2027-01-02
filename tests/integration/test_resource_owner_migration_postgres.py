@@ -164,7 +164,11 @@ def migrated(control_plane_postgres_url, monkeypatch):
 
 @pytest_asyncio.fixture
 async def session(migrated):
-    engine, _schedules, _config = migrated
+    engine, _schedules, config = migrated
+    # The historical ownership assertions intentionally inspect revision 426.
+    # Only this fixture uses current service models; advance the seeded records
+    # through subsequent migrations before querying them via the current ORM.
+    command.upgrade(config, "head")
     async_engine = create_async_engine(engine.url.set(drivername="postgresql+asyncpg"))
     try:
         async with async_sessionmaker(async_engine, expire_on_commit=False)() as opened:
@@ -230,6 +234,8 @@ async def test_existing_credentials_and_schedules_stay_usable(migrated, session)
         session, owner_id=OPERATOR_OWNER_ID
     ).list_definitions()
     assert {row.id for row in listed} == set(schedules.values())
+    # Existing schedules have not experienced a readiness wait.
+    assert all(row.provider_readiness_wait is None for row in listed)
 
 
 def _values(connection, table: str) -> dict:

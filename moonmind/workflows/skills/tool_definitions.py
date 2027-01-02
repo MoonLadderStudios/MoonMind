@@ -109,6 +109,11 @@ def default_registry_tool_payload(*, name: str) -> dict[str, Any]:
 
         return security_plan_tool_definition()
 
+    if name == "github.dispatch_workflow":
+        from moonmind.workflows.skills.github_dispatch import build_tool_definition
+
+        return build_tool_definition()
+
     if name == "gitlab.merge_request":
         from moonmind.workflows.skills.gitlab_merge_request import (
             build_gitlab_merge_request_tool_definition_payload,

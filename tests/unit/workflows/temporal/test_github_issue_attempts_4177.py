@@ -887,6 +887,27 @@ def transition_claim():
     return prior, {"issue_claim_receipt": receipt}
 
 
+def test_code_review_retains_published_missing_verification(transition_claim):
+    prior, context = transition_claim
+    head = "a" * 40
+    missing = "AC-2: Needs GPU CI. Verifiable by: approved runner"
+    result = story_tools._github_attempt_handoff_for_transition(
+        mode="code_review",
+        repository=prior.repository,
+        issue_number=4177,
+        inputs={"previousOutputs": {
+            "prUrl": prior.pr_url,
+            "prHead": head,
+            "remainingRequirements": [missing],
+        }},
+        context=context,
+        pull_request_url=prior.pr_url,
+    )
+    assert result.pr_head == head
+    assert result.remaining_requirements == (missing,)
+    assert result.retry_history == prior.retry_history
+
+
 @pytest.mark.parametrize(
     "reference_key, candidate, source",
     [

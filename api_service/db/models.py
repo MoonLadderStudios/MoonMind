@@ -253,6 +253,9 @@ class RecurringWorkflowDefinition(Base):
         String(32), nullable=True
     )
     last_dispatch_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    provider_readiness_wait: Mapped[dict[str, Any] | None] = mapped_column(
+        mutable_json_dict(), nullable=True
+    )
     temporal_schedule_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
@@ -405,6 +408,11 @@ class RecurringWorkflowRun(Base):
         # This occurrence keeps its admission across run/worker replacement;
         # a registered waiter has no admission yet.
         DateTime(timezone=True), nullable=True,
+    )
+    # Exclusive dispatch intent and any accepted provider run belong to this
+    # occurrence, not the worker, Activity attempt, or model session.
+    github_dispatch_effects: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        mutable_json_dict(), nullable=True,
     )
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

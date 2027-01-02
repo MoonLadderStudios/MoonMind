@@ -5169,3 +5169,262 @@ async def test_create_dispatch_accepts_a_schedule_a_replay_created_first(
 
     assert [row.id for row in stored] == [definition.id]
     adapter.create_schedule.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_provider_wait_coalesces_and_recovers_on_same_profile(tmp_path, monkeypatch):
+    """Readiness decisions persist across service instances and retry identities."""
+    from api_service.services import provider_profile_readiness, recurring_workflows_service
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+
+    profile = SimpleNamespace(owner_id=OPERATOR_OWNER_ID, enabled=False)
+    lookup = AsyncMock(return_value=profile)
+    monkeypatch.setattr(recurring_workflows_service, "load_own_profile", lookup)
+    monkeypatch.setattr(provider_profile_readiness, "provider_profile_launch_ready", lambda row, **kw: row.enabled)
+    monkeypatch.setattr(provider_profile_readiness, "provider_profile_readiness_reason", lambda row, **kw: "ready" if row.enabled else "auth_expired")
+    monkeypatch.setattr("api_service.services.provider_profile_service.managed_secret_statuses_by_owner", AsyncMock(return_value={}))
+    parameters = {"agentProfileSnapshot": {"providerProfileRef": "codex"}}
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    async with recurring_db(tmp_path) as sessions:
+        async with sessions() as session:
+            definition = RecurringWorkflowDefinition(
+                id=uuid4(), name="Scheduled coding", cron="*/5 * * * *", timezone="UTC",
+                owner_id=OPERATOR_OWNER_ID, enabled=True, target={"initialParameters": parameters}, policy={}
+            )
+            session.add(definition)
+            await session.commit()
+            definition_id = definition.id
+        for tick in range(12):
+            async with sessions() as session:
+                decision = await RecurringWorkflowsService(session)._scheduled_provider_readiness(
+                    definition_id=definition_id, scheduled_for=start + timedelta(minutes=5*tick), parameters=parameters
+                )
+                assert decision == "auth_expired"
+                await session.commit()
+        async with sessions() as session:
+            row = await session.get(RecurringWorkflowDefinition, definition_id)
+            assert row.provider_readiness_wait["count"] == 12
+            assert row.provider_readiness_wait["since"] == start.isoformat()
+            assert row.last_dispatch_status == "deferred"
+            history = await RecurringWorkflowsService(session).list_runs(definition_id=definition_id)
+            assert len(history) == 1
+            assert history[0].outcome == RecurringWorkflowRunOutcome.SKIPPED
+            assert history[0].dispatch_attempts == 0
+        # Explicit Run Now and user pause are separate from scheduler readiness.
+        from api_service.db.models import RecurringWorkflowRunTrigger
+        from api_service.services.recurring_workflows_service import RecurringWorkflowAuthorizationError
+        from moonmind.security.acting_owner import acting_owner
+        async with sessions() as session:
+            row = await session.get(RecurringWorkflowDefinition, definition_id)
+            row.enabled = False
+            manual_time = start + timedelta(minutes=57)
+            session.add(RecurringWorkflowRun(
+                definition_id=definition_id, scheduled_for=manual_time,
+                trigger=RecurringWorkflowRunTrigger.MANUAL,
+                outcome=RecurringWorkflowRunOutcome.PENDING_DISPATCH,
+            ))
+            await session.commit()
+            service = RecurringWorkflowsService(session)
+            assert await service._scheduled_provider_readiness(
+                definition_id=definition_id, scheduled_for=manual_time, parameters=parameters
+            ) is None
+            assert await service._scheduled_provider_readiness(
+                definition_id=definition_id, scheduled_for=start + timedelta(minutes=58), parameters=parameters
+            ) == "schedule_paused"
+            with acting_owner(str(uuid4())), pytest.raises(RecurringWorkflowAuthorizationError):
+                await service._scheduled_provider_readiness(
+                    definition_id=definition_id, scheduled_for=start + timedelta(minutes=59), parameters=parameters
+                )
+            assert row.provider_readiness_wait["count"] == 12
+            row.enabled = True
+            await session.commit()
+        profile.enabled = True
+        async with sessions() as session:
+            service = RecurringWorkflowsService(session)
+            assert await service._scheduled_provider_readiness(
+                definition_id=definition_id, scheduled_for=start + timedelta(minutes=55), parameters=parameters
+            ) == "auth_expired"  # retry of a deferred occurrence stays deferred
+            assert await service._scheduled_provider_readiness(
+                definition_id=definition_id, scheduled_for=start + timedelta(minutes=60), parameters=parameters
+            ) is None
+            await session.commit()
+        async with sessions() as session:
+            row = await session.get(RecurringWorkflowDefinition, definition_id)
+            assert row.enabled
+            assert row.last_dispatch_status == "enqueued"
+            assert not row.provider_readiness_wait["waiting"]
+            assert row.provider_readiness_wait["count"] == 12
+    assert {call.args[-1] for call in lookup.await_args_list} == {"codex"}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime,provider", [("codex_cli", "openai"), ("claude_code", "anthropic")])
+async def test_native_occurrence_activity_reads_actual_oauth_readiness(tmp_path, monkeypatch, runtime, provider):
+    from dataclasses import replace
+    from temporalio.testing import ActivityEnvironment
+    from api_service.db import base
+    from api_service.db.models import ProviderCredentialSource, ProviderProfileAuthState, ProviderProfileDisabledReason, ProviderProfileAuthMethod, RuntimeMaterializationMode
+    from api_service.services import provider_profile_service, omnigent_execution_plan_service
+    from api_service.services.provider_profile_readiness import provider_profile_launch_ready
+    from moonmind.security.acting_owner import acting_owner
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+    from moonmind.workflows.temporal.activities import omnigent_activities
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactService, LocalTemporalArtifactStore
+
+    profile_ref = f"{runtime}-oauth"
+    parameters = {"agentProfileSnapshot": {"providerProfileRef": profile_ref}, "omnigentExecutionPlan": {"planRef": "retained-plan"}}
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    expected = {"disposition": "recorded", "reason": "retained plan"}
+    compiler = AsyncMock(return_value=expected)
+    link = AsyncMock()
+    monkeypatch.setattr(omnigent_execution_plan_service, "readmit_frozen_execution_plan", compiler)
+    monkeypatch.setattr(omnigent_activities, "_link_execution_plan_inputs", link)
+    monkeypatch.setattr(TemporalArtifactService, "readmit_scheduled_inputs", AsyncMock(return_value={"initial_parameters": parameters}))
+    monkeypatch.setattr(TemporalArtifactService, "_build_store_from_settings", staticmethod(lambda: LocalTemporalArtifactStore(tmp_path / "artifacts")))
+    async with recurring_db(tmp_path) as sessions:
+        monkeypatch.setattr(base, "async_session_maker", sessions)
+        async with sessions() as session:
+            definition = RecurringWorkflowDefinition(
+                id=uuid4(), name="Scheduled coding", cron="*/5 * * * *", timezone="UTC",
+                owner_id=OPERATOR_OWNER_ID, enabled=True, target={"initialParameters": parameters}, policy={}
+            )
+            profile = ManagedAgentProviderProfile(
+                profile_id=profile_ref, capacity_scope_ref=f"provider-profile:{profile_ref}",
+                runtime_id=runtime, provider_id=provider, credential_source=ProviderCredentialSource.OAUTH_VOLUME,
+                runtime_materialization_mode=RuntimeMaterializationMode.OAUTH_HOME,
+                volume_ref="retained-credential-volume", volume_mount_path="/home/app/.codex" if runtime == "codex_cli" else "/home/app/.claude",
+                enabled=False, auth_state=ProviderProfileAuthState.VALIDATION_FAILED,
+                disabled_reason=ProviderProfileDisabledReason.AUTH_INVALID, max_parallel_runs=1,
+                command_behavior={"auth_readiness": {"launch_ready": False}},
+            )
+            session.add_all([definition, profile]); await session.commit()
+            definition_id = definition.id
+            assert not provider_profile_launch_ready(profile)
+
+        async def tick(when):
+            wf_id = f"mm:{definition_id}-{when.isoformat().replace('+00:00', 'Z')}"
+            env = ActivityEnvironment()
+            env.info = replace(env.info, workflow_id=wf_id, workflow_run_id=str(uuid4()))
+            with acting_owner(OPERATOR_OWNER_ID):
+                return await env.run(omnigent_activities.omnigent_admit_scheduled_occurrence_plan_activity, {
+                    "workflowId": wf_id, "initialParameters": parameters, "scheduledFor": when.isoformat(),
+                })
+        for i in range(12):
+            assert await tick(start + timedelta(minutes=5*i)) == {"disposition": "deferred", "reason": "auth_invalid"}
+        compiler.assert_not_awaited(); link.assert_not_awaited()
+        async with sessions() as session:
+            profile = await session.get(ManagedAgentProviderProfile, profile_ref)
+            profile.enabled = True
+            profile.auth_state = ProviderProfileAuthState.CONNECTED
+            profile.disabled_reason = None
+            profile.last_auth_method = ProviderProfileAuthMethod.OAUTH_VOLUME
+            provider_profile_service.apply_oauth_connected_state(profile, mapping=provider_profile_service.get_first_party_oauth_profile(runtime, provider), validated_at=start)
+            await session.commit()
+            assert provider_profile_launch_ready(profile)
+        assert await tick(start + timedelta(minutes=60)) == expected
+        compiler.assert_awaited_once(); link.assert_awaited_once()
+        async with sessions() as session:
+            definition = await session.get(RecurringWorkflowDefinition, definition_id)
+            assert definition.provider_readiness_wait["count"] == 12
+            assert definition.provider_readiness_wait["waiting"] is False
+            assert definition.enabled and definition.cron == "*/5 * * * *"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, reason",
+    [
+        ({"observation": "unavailable"}, "observation_unavailable"),
+        ({"observation": "confirmed", "providerErrorClass": "rate_limit"}, "quota_wait"),
+        ({"observation": "confirmed", "providerErrorClass": "capacity"}, "capacity_wait"),
+    ],
+)
+async def test_native_occurrence_recovers_ready_api_key_despite_old_probe(
+    tmp_path, monkeypatch, event, reason
+):
+    from dataclasses import replace
+    from temporalio.testing import ActivityEnvironment
+    from api_service.db import base
+    from api_service.db.models import ProviderCredentialSource, ProviderProfileAuthState, RuntimeMaterializationMode
+    from api_service.services import omnigent_execution_plan_service
+    from api_service.services.provider_profile_readiness import (
+        provider_profile_launch_ready, provider_profile_readiness_reason,
+    )
+    from moonmind.provider_profiles.isolation_policy import derive_isolation_policy
+    from moonmind.security.acting_owner import acting_owner
+    from moonmind.security.resource_owner import OPERATOR_OWNER_ID
+    from moonmind.workflows.temporal.activities import omnigent_activities
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactService, LocalTemporalArtifactStore
+
+    profile_ref = "codex-api-key"
+    parameters = {
+        "agentProfileSnapshot": {"providerProfileRef": profile_ref},
+        "omnigentExecutionPlan": {"planRef": "retained-plan"},
+    }
+    start = datetime(2026, 12, 20, tzinfo=UTC)
+    expected = {"disposition": "recorded", "reason": "retained plan"}
+    compiler = AsyncMock(return_value=expected)
+    link = AsyncMock()
+    monkeypatch.setattr(omnigent_execution_plan_service, "readmit_frozen_execution_plan", compiler)
+    monkeypatch.setattr(omnigent_activities, "_link_execution_plan_inputs", link)
+    monkeypatch.setattr(TemporalArtifactService, "readmit_scheduled_inputs", AsyncMock(return_value={"initial_parameters": parameters}))
+    monkeypatch.setattr(TemporalArtifactService, "_build_store_from_settings", staticmethod(lambda: LocalTemporalArtifactStore(tmp_path / "artifacts")))
+    async with recurring_db(tmp_path) as sessions:
+        monkeypatch.setattr(base, "async_session_maker", sessions)
+        async with sessions() as session:
+            definition = RecurringWorkflowDefinition(
+                id=uuid4(), name="API-key scheduled coding", cron="*/5 * * * *", timezone="UTC",
+                owner_id=OPERATOR_OWNER_ID, enabled=True,
+                target={"initialParameters": parameters}, policy={},
+            )
+            isolation = derive_isolation_policy(
+                runtime_id="codex_cli", provider_id="openai", authentication_method="api_key",
+                credential_source="secret_ref", runtime_materialization_mode="api_key_env",
+            )
+            assert isolation is not None
+            profile = ManagedAgentProviderProfile(
+                profile_id=profile_ref, capacity_scope_ref=f"provider-profile:{profile_ref}",
+                runtime_id="codex_cli", provider_id="openai",
+                credential_source=ProviderCredentialSource.SECRET_REF,
+                runtime_materialization_mode=RuntimeMaterializationMode.API_KEY_ENV,
+                secret_refs={"openai_api_key": "env://OPENAI_API_KEY"},
+                env_template={"OPENAI_API_KEY": {"from_secret_ref": "openai_api_key"}},
+                clear_env_keys=list(isolation.keys),
+                enabled=True, auth_state=ProviderProfileAuthState.CONNECTED,
+                max_parallel_runs=1, cooldown_after_429_seconds=30,
+                command_behavior={"auth_readiness": {"launch_ready": False, "providerFailure": event}},
+            )
+            session.add_all([definition, profile])
+            await session.commit()
+            definition_id = definition.id
+            assert not provider_profile_launch_ready(profile)
+            assert provider_profile_readiness_reason(profile) == reason
+
+        async def tick(when):
+            wf_id = f"mm:{definition_id}-{when.isoformat().replace('+00:00', 'Z')}"
+            env = ActivityEnvironment()
+            env.info = replace(env.info, workflow_id=wf_id, workflow_run_id=str(uuid4()))
+            with acting_owner(OPERATOR_OWNER_ID):
+                return await env.run(omnigent_activities.omnigent_admit_scheduled_occurrence_plan_activity, {
+                    "workflowId": wf_id, "initialParameters": parameters, "scheduledFor": when.isoformat(),
+                })
+
+        assert await tick(start) == {"disposition": "deferred", "reason": reason}
+        compiler.assert_not_awaited()
+        link.assert_not_awaited()
+        async with sessions() as session:
+            profile = await session.get(ManagedAgentProviderProfile, profile_ref)
+            # A stale probe can coexist with current launch authority. No
+            # credential reconnection or later OAuth validation may be available
+            # for this API-key profile.
+            profile.command_behavior = {"auth_readiness": {"launch_ready": True, "providerFailure": event}}
+            await session.commit()
+            assert provider_profile_launch_ready(profile)
+            assert provider_profile_readiness_reason(profile, launch_ready=True) == reason
+
+        assert await tick(start + timedelta(minutes=5)) == expected
+        compiler.assert_awaited_once()
+        link.assert_awaited_once()
+        async with sessions() as session:
+            definition = await session.get(RecurringWorkflowDefinition, definition_id)
+            assert definition.provider_readiness_wait["count"] == 1
+            assert definition.provider_readiness_wait["waiting"] is False
+            assert definition.enabled

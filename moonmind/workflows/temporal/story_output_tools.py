@@ -77,6 +77,7 @@ from moonmind.workflows.temporal.github_issue_admission import (
     should_stop_on_resume,
 )
 from moonmind.workflows.temporal.github_issue_attempts import (
+    ATTEMPT_ACTIVITY_AWAITING_REVIEW,
     activity_for_lifecycle_mode,
     build_attempt_handoff,
     get_or_create_installation_id,
@@ -5412,6 +5413,11 @@ async def _load_github_issue_preset_brief(
             reconcile_expired_issue,
         )
 
+        pending = await IssueClaimStore().pending_publication_for_issue(repository, issue_number)
+        if pending:
+            return {"reclaimed": False, "reasonCode": "publication_review_pending",
+                "owner": pending.owner,
+                "prUrl": pending.finalization_json["publication"]["prUrl"]}
         try:
             return await reconcile_expired_issue(service=github_service_factory(),
                 repository=repository, issue_number=issue_number)
@@ -7079,6 +7085,7 @@ def _admitted_repository_workflow(context: Mapping[str, Any] | None) -> str:
 async def _read_bound_issue_pull_request(
     service: GitHubService, *, repository: str, url: str, issue_ref: str,
     head_sha: str, branch: str = "", admitted_workflow_id: str = "",
+    propagate_read_errors: bool = False,
 ) -> tuple[Mapping[str, Any], str | None]:
     """Validate the existing publication owner's handoff against GitHub facts."""
     if not repository or not head_sha:
@@ -7088,6 +7095,8 @@ async def _read_bound_issue_pull_request(
             repository, url, admitted_workflow_id=admitted_workflow_id
         )
     except Exception as exc:
+        if propagate_read_errors:
+            raise
         return {}, (
             "Read the matching GitHub pull request through the authorized "
             f"repository reader ({type(exc).__name__})"
@@ -7116,19 +7125,27 @@ async def _read_bound_issue_pull_request(
 @dataclass(frozen=True)
 class _MergedUnverified:
     remaining_evidence: str
+    merge_sha: str
+    remaining_requirements: tuple[str, ...] = ()
     summary = (
         "The pull request merged into the completion target. Unverified criteria "
         "remain, so MoonMind withheld issue completion."
     )
 
 
-def _disclosure_preview(source: str, section: str) -> _MergedUnverified:
+def _disclosure_preview(source: str, section: str, merge_sha: str) -> _MergedUnverified:
     # Keep PR prose out of the decision. Redact before truncating so a split
     # credential cannot slip through, and leave the full report on the PR.
     text = " ".join(redact_comment_body(section).split())
     if len(text) > 500:
         text = text[:500].rstrip() + "…"
-    return _MergedUnverified(f"{source}: {text}" if text else f"See {source}.")
+    requirements = tuple(
+        redact_comment_body(line[2:].strip())[:300]
+        for line in section.splitlines() if line.startswith("- ") and line[2:].strip()
+    )[:20]
+    return _MergedUnverified(
+        f"{source}: {text}" if text else f"See {source}.", merge_sha, requirements,
+    )
 
 
 async def _validate_post_merge_issue_handoff(
@@ -7136,6 +7153,7 @@ async def _validate_post_merge_issue_handoff(
     pull_request: Mapping[str, Any],
     expected_ref: str = "",
     admitted_workflow_id: str = "",
+    retained_requirements: tuple[str, ...] = (),
 ) -> str | _MergedUnverified | None:
     """Validate an actual merge, independently of assessment/verification prose.
 
@@ -7172,7 +7190,7 @@ async def _validate_post_merge_issue_handoff(
         )
     except Exception:
         return "Unverified criteria: the merged candidate's current disclosure could not be read; preserve the issue for verification"
-    if promised and disclosure is None:
+    if promised and disclosure is None and not retained_requirements:
         return "Unverified criteria: the promised disclosure for the merged revision is missing"
     # An outstanding check can coexist with confirmed delivery. Validate the
     # destination before distinguishing that case from a failed merge.
@@ -7199,14 +7217,90 @@ async def _validate_post_merge_issue_handoff(
         )
     if not contained:
         return "The completion target no longer contains the merge; verify its current content before finalizing the issue"
+    if disclosure is None and retained_requirements:
+        # An unmarked PR is not evidence of clearance when this exact
+        # controlling claim already recorded unmet verification obligations.
+        return _disclosure_preview(
+            "Retained claim (current revision disclosure missing)",
+            "\n".join(f"- {requirement}" for requirement in retained_requirements),
+            merge_commit,
+        )
     if disclosure:
         return _disclosure_preview(
-            f"Verification comment for {pull_request['headSha']}", disclosure,
+            f"Verification comment for {pull_request['headSha']}", disclosure, merge_commit,
         )
     if marked and disclosure is None:
         section, end, _ = snapshot.partition("<!-- moonmind:unverified:end -->")
-        return _disclosure_preview("PR description", section if end else "")
+        return _disclosure_preview("PR description", section if end else "", merge_commit)
     return None
+
+
+async def _reconcile_merged_unverified_issue(
+    service: GitHubService, *, repository: str, issue_number: int,
+    pull_request: Mapping[str, Any], reason: _MergedUnverified,
+    context: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Retain the controlling claim's proof gap and repair only native closure.
+
+    The validated merge and disclosure are not enough to override an independent
+    close or hold. Confirm the existing claim points to this very PR before
+    writing its same attempt marker, and recheck provider closure attribution
+    after that durable write. No issue-label or retry-budget changes are made.
+    """
+    from dataclasses import replace
+
+    receipt = (context or {}).get("issue_claim_receipt")
+    if (
+        not isinstance(receipt, ClaimReceipt)
+        or (context or {}).get("verified_issue_claim") is not True
+        or receipt.released or receipt.ownership_ended
+        or receipt.repository.casefold() != repository.casefold()
+        or receipt.issue_number != issue_number
+    ):
+        return {"ok": False, "reasonCode": "controlling_claim_unavailable"}
+    prior = parse_attempt_comment(receipt.comment_body).handoff
+    url = _string(pull_request.get("url"))
+    head = _string(pull_request.get("headSha"))
+    number = pull_request.get("number")
+    if (
+        prior is None or prior.operator_hold or prior.activity != ATTEMPT_ACTIVITY_AWAITING_REVIEW
+        or prior.pr_url != url or (prior.pr_head and prior.pr_head != head)
+        or not isinstance(number, int) or number <= 0
+    ):
+        return {"ok": False, "reasonCode": "claim_candidate_or_hold_changed"}
+    binding = {"repo": repository, "issue_number": issue_number,
+               "pr_number": number, "merge_sha": reason.merge_sha}
+    try:
+        observed = await service.read_issue_merge_closure(**binding)
+        if not observed.get("ok"):
+            return observed
+        # Retain exact names where the authenticated report supplies bullet
+        # rows. Sparse/legacy prose still yields a pointer to the full report.
+        remaining = tuple(dict.fromkeys((
+            *prior.remaining_requirements,
+            *(reason.remaining_requirements or (reason.remaining_evidence[:300],)),
+        )))[:20]
+        handoff = replace(
+            prior, pr_head=head, next_action="verify", remaining_requirements=remaining,
+            verification_summary=(
+                f"Confirmed merge {reason.merge_sha}; {reason.remaining_evidence}"
+            )[:1000],
+        )
+        store = IssueClaimStore()
+        await publish_claim_comment(store, receipt, service, render_attempt_comment(handoff))
+        updated = await store.get(receipt.owner)
+        if updated is None or not await verify_claim(updated, service):
+            return {"ok": False, "reasonCode": "controlling_claim_changed"}
+        if observed.get("reasonCode") == "already_open":
+            return observed
+        return await service.reopen_issue_closed_by_merge(
+            **binding, expected_closure_event_id=observed.get("closureEventId"),
+        )
+    except Exception as exc:
+        # Keep the confirmed merge and original missing evidence visible even
+        # if this follow-on repair cannot obtain/confirm its own authority.
+        return {"ok": False, "reasonCode": "closure_reconciliation_unconfirmed",
+                "errorType": type(exc).__name__}
 
 
 def _github_status_pull_request_url(
@@ -7688,6 +7782,13 @@ async def _prepare_github_issue_claim(*, inputs, context, repository, issue_numb
         if (existing.repository, existing.issue_number) != (repository.casefold(), issue_number):
             raise ValueError("substitution_denied: execution already selected a different issue")
         return existing
+    pending_publication = await IssueClaimStore().pending_publication_for_issue(repository, issue_number)
+    if pending_publication is not None:
+        raise ActiveIssueClaimConflict(
+            "publication_review_pending: accepted candidate awaits status recovery",
+            evidence={"reasonCode": "publication_review_pending", "owner": pending_publication.owner,
+                "prUrl": pending_publication.finalization_json["publication"]["prUrl"]},
+        )
     actor = await service.issue_claim_actor(repo=repository)
     if not actor.get("ok"):
         raise ValueError("claim_actor_unavailable: authenticated GitHub poster could not be verified")
@@ -8830,6 +8931,77 @@ async def _finalize_blocked_to_needs_attention(
     return ToolResult(status="COMPLETED", outputs=outputs)
 
 
+def _retained_review_requirements(receipt, *, url: str, head: str) -> tuple[str, ...]:
+    """Only same-candidate durable evidence can withhold a merged completion."""
+    if not isinstance(receipt, ClaimReceipt):
+        return ()
+    prior = parse_attempt_comment(receipt.comment_body).handoff
+    result = []
+    if prior and prior.pr_url == url and prior.pr_head == head:
+        result.extend(prior.remaining_requirements)
+    gap = (receipt.finalization_json or {}).get("publication_gap") or {}
+    if gap.get("prUrl") == url and gap.get("headSha") == head:
+        result.extend(gap.get("remainingRequirements") or ())
+    return tuple(dict.fromkeys(result))[:20]
+
+
+def _accepted_review_publication(inputs, context, receipt):
+    """Freeze the workflow-owned accepted head, not raw authored PR metadata."""
+    if _github_status_mode(inputs) != "finalize_after_pr_or_done":
+        return None
+    previous = _mapping((context or {}).get("previousOutputs"))
+    published = _mapping(previous.get("publishContext"))
+    accepted = _mapping(published.get("acceptedPublishedHead"))
+    url = _string(published.get("pullRequestUrl"))
+    head = _string(accepted.get("headSha"))
+    branch = _string(accepted.get("branch"))
+    base = _string(accepted.get("baseBranch") or published.get("baseRef"))
+    base = re.sub(r"^(?:refs/remotes/origin/|refs/heads/|origin/)", "", base)
+    if not (
+        url and previous.get("pullRequestUrl") == url and branch and base and branch != base
+        and re.fullmatch(r"[0-9a-f]{40,64}", head)
+        and re.fullmatch(
+            r"https://github\.com/" + re.escape(receipt.repository) + r"/pull/[1-9][0-9]*",
+            url, flags=re.IGNORECASE,
+        )
+    ):
+        return None
+    if _github_status_pull_request_url(inputs, context) != url:
+        raise ValueError("claim_publication_conflict: finalization targets another PR")
+    # Preserve the existing verification gate. An unverified candidate can
+    # be retained, but maintenance must not silently move it to review.
+    required = _github_status_requires_verification(inputs)
+    verdict, available = _github_status_verification_verdict(inputs, context)
+    review_eligible = not required or (
+        bool(inputs.get("verificationArtifactPath") or inputs.get("verification_artifact_path"))
+        and available and verdict == "FULLY_IMPLEMENTED"
+    )
+    publication = {
+        "repository": receipt.repository, "issueNumber": receipt.issue_number,
+        "attemptId": receipt.attempt_id, "prUrl": url, "headSha": head,
+        "branch": branch, "baseBranch": base,
+    }
+    # The native workflow inserts these already-redacted rows only after
+    # synchronizing the disclosure for its exact validated candidate.
+    gap = None
+    rows = previous.get("remainingRequirements")
+    if isinstance(rows, list) and rows:
+        if previous.get("prUrl") != url or previous.get("prHead") != head:
+            raise ValueError("claim_publication_conflict: verification gap targets another candidate")
+        requirements = list(dict.fromkeys(
+            redact_comment_body(row)[:300] for row in rows if isinstance(row, str) and row.strip()
+        ))[:20]
+        if requirements:
+            gap = {
+                "prUrl": url, "headSha": head,
+                "remainingRequirements": requirements,
+                "verificationSummary": redact_comment_body(
+                    _string(previous.get("verificationSummary"))
+                )[:1000],
+            }
+    return publication, review_eligible, gap
+
+
 async def update_github_issue_status(
     inputs: Mapping[str, Any],
     _context: Mapping[str, Any] | None = None,
@@ -8850,13 +9022,48 @@ async def update_github_issue_status(
             repository, number = _github_issue_inputs(inputs)
             if (repository.casefold(), number) != (receipt.repository, receipt.issue_number):
                 raise ValueError("substitution_denied: lifecycle transition targets another issue")
+            accepted_review = _accepted_review_publication(inputs, context, receipt)
+            publication = None
+            if accepted_review:
+                publication, review_eligible, gap = accepted_review
+                # Persist before the first ownership or issue read can fail.
+                await IssueClaimStore().record_finalization(
+                    receipt.owner, "publication", publication, publication_review_eligible=review_eligible,
+                    publication_gap=gap,
+                )
+                receipt = await IssueClaimStore().get(receipt.owner)
+            elif _github_status_mode(inputs) == "finalize_after_pr_or_done":
+                publication = (receipt.finalization_json or {}).get("publication")
+                if publication:
+                    requested = _github_status_pull_request_url(inputs, context)
+                    if requested and requested != publication["prUrl"]:
+                        raise ValueError("claim_publication_conflict: retry targets another PR")
+            if publication:
+                inputs = {**inputs, "pullRequestUrl": publication["prUrl"],
+                    "prHead": publication["headSha"], "prBase": publication["baseBranch"]}
+                gap = (receipt.finalization_json or {}).get("publication_gap") or {}
+                if gap.get("prUrl") == publication["prUrl"] and gap.get("headSha") == publication["headSha"]:
+                    inputs = {**inputs, "remainingRequirements": gap["remainingRequirements"],
+                              "verificationSummary": gap["verificationSummary"]}
             context["verified_issue_claim"] = receipt.confirmed and await verify_claim(receipt, github_service_factory())
+            if publication:
+                from moonmind.workflows.temporal.github_issue_claim_recovery import _read_accepted_review_candidate
+
+                await _read_accepted_review_candidate(receipt, publication, github_service_factory())
             context["issue_claim_receipt"] = receipt
             inputs = {**inputs, **receipt.handoff()}
         result = await _update_github_issue_status(
             inputs, context, github_service_factory=github_service_factory,
             merged_pull_request=merged_pull_request,
         )
+        if receipt and result.status == "COMPLETED" and result.outputs.get("lifecycleSettled") == "code_review":
+            publication = (await IssueClaimStore().get(receipt.owner)).finalization_json or {}
+            candidate = publication.get("publication")
+            handoff = _mapping(result.outputs.get("attemptHandoff"))
+            if candidate and publication.get("publication_gate") == candidate and (
+                handoff.get("prUrl"), handoff.get("prHead"), handoff.get("prBase")
+            ) == (candidate["prUrl"], candidate["headSha"], candidate["baseBranch"]):
+                await IssueClaimStore().record_finalization(receipt.owner, "publication_review", candidate)
         if receipt and getattr(receipt, "project_binding_json", None) and result.status == "COMPLETED":
             from moonmind.workflows.temporal.github_project import sync_claim_project
 
@@ -8922,23 +9129,34 @@ async def _update_github_issue_status(
                     issue_ref=issue_ref, pull_request=merged_pull_request,
                     expected_ref=_string(inputs.get("completionTargetRef")),
                     admitted_workflow_id=_admitted_repository_workflow(_context),
+                    retained_requirements=_retained_review_requirements(
+                        (_context or {}).get("issue_claim_receipt"),
+                        url=_string(merged_pull_request.get("url")),
+                        head=_string(merged_pull_request.get("headSha")),
+                    ),
                 )
             else:
                 gate = await _objective_verification_payload(inputs, _context)
                 reason = await validate_completion_target(
                     gate or {}, repository=repository, source_ref=issue_ref,
                     expected_ref=_string(inputs.get("completionTargetRef")),
+                    require_verified=True,
                     read_target=lambda repo, ref: github_service_factory().read_repository_target(
                         repo, ref, admitted_workflow_id=_admitted_repository_workflow(_context)
                     ),
                 )
             if isinstance(reason, _MergedUnverified):
+                reconciliation = await _reconcile_merged_unverified_issue(
+                    github_service_factory(), repository=repository, issue_number=issue_number,
+                    pull_request=merged_pull_request or {}, reason=reason, context=_context,
+                )
                 return ToolResult(status="FAILED", outputs={
                     "issueRef": issue_ref,
                     "decision": "blocked",
                     "reasonCode": "merged_unverified",
                     "summary": reason.summary,
                     "remainingEvidence": reason.remaining_evidence,
+                    "closureReconciliation": reconciliation,
                 })
             if reason:
                 return ToolResult(status="FAILED", outputs={
@@ -9217,6 +9435,24 @@ async def _update_github_issue_status(
                 },
             )
     if interpretation.settled in {"blocked_mixed", "blocked_unknown", "blocked_open_done"}:
+        claim = (_context or {}).get("issue_claim_receipt")
+        finalization = (claim.finalization_json or {}) if isinstance(claim, ClaimReceipt) else {}
+        publication = finalization.get("publication")
+        if (
+            was_finalize_after_pr and (_context or {}).get("verified_issue_claim")
+            and publication and publication.get("prUrl") == pull_request_url
+            and finalization.get("publication_gate") == publication
+            and finalization.get("publication_label_intent") == publication
+            and interpretation.canonical_present == {"status: code-review", "status: in-progress"}
+            and not interpretation.unknown_status_labels and not interpretation.done_present
+        ):
+            # A retry of our own interrupted label transition belongs to the
+            # precise publication recovery route, not the generic conflict
+            # path that adds needs-attention and preserves mixed labels.
+            return ToolResult(status="FAILED", outputs={
+                "issueRef": issue_ref, "reasonCode": "publication_review_pending",
+                "summary": "Exact accepted PR review handoff awaits reconciliation.",
+            })
         if (
             was_finalize_after_pr
             and interpretation.settled in {"blocked_mixed", "blocked_unknown"}
@@ -9406,6 +9642,17 @@ async def _update_github_issue_status(
     # and it does not fence delayed old requests.
     for operation, label in mutation_plan.ordered_operations():
         if operation == "add":
+            if was_finalize_after_pr and target == "to_code_review" and label == "status: code-review":
+                claim = (_context or {}).get("issue_claim_receipt")
+                if isinstance(claim, ClaimReceipt) and (_context or {}).get("verified_issue_claim"):
+                    publication = (claim.finalization_json or {}).get("publication")
+                    gate = (claim.finalization_json or {}).get("publication_gate")
+                    if publication and gate == publication and publication["prUrl"] == pull_request_url:
+                        # A lost removal response can leave both statuses. Only
+                        # this exact accepted candidate may later reconcile it.
+                        await IssueClaimStore().record_finalization(
+                            claim.owner, "publication_label_intent", publication
+                        )
             add_result = await service.add_issue_labels(
                 repo=repository,
                 issue_number=issue_number,

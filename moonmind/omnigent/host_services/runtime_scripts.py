@@ -126,6 +126,7 @@ class OmnigentRuntimeScriptService:
         github_credential_attachment: dict[str, Any] | None = None,
         control_attachment: dict[str, Any] | None = None,
         control_credential_available: bool = True,
+        scoped_host_credential: bool = False,
         enable_opencode_runtime: bool = False,
         enable_claude_runtime: bool = False,
         enable_codex_runtime: bool = False,
@@ -411,11 +412,30 @@ class OmnigentRuntimeScriptService:
         )
         context_environment = {**supplied_runtime_environment, **profile_environment}
         control_path = (
-            f"{control_attachment['targetPath']}/api-token"
+            f"{control_attachment['targetPath']}/{'host-token' if scoped_host_credential else 'api-token'}"
             if control_attachment is not None and control_credential_available
             else ""
         )
         environment["MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"] = control_path
+        if scoped_host_credential and not control_path:
+            raise ValueError("scoped host authentication requires its own credential file")
+        authentication_script = (
+            "unset OMNIGENT_API_TOKEN OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN "
+            "OMNIGENT_HOST_TOKEN OMNIGENT_HOST_RUNNER_TOKEN "
+            "OMNIGENT_MACHINE_CLIENT_SECRET OMNIGENT_MACHINE_CLIENT_SECRET_HASH "
+            "OMNIGENT_ACCOUNTS_COOKIE_SECRET; "
+            'test -r "$MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"; '
+            'OMNIGENT_HOST_TOKEN=$(cat "$MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"); '
+            'test -n "$OMNIGENT_HOST_TOKEN"; export OMNIGENT_HOST_TOKEN; '
+            if scoped_host_credential
+            else (
+                'if [ -n "${MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE:-}" ]; then '
+                'test -r "$MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"; '
+                'OMNIGENT_API_TOKEN=$(cat "$MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"); '
+                'OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN="$OMNIGENT_API_TOKEN"; '
+                "export OMNIGENT_API_TOKEN OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN; fi; "
+            )
+        )
         # Stage harness credentials from read-only volumes into the writable
         # tmpfs home. OpenCode needs to create repos/, cache/ etc. inside its
         # data directory, which a read-only credential mount would block.
@@ -673,15 +693,8 @@ class OmnigentRuntimeScriptService:
             "'exec /opt/moonmind-tools/bin/gh \"$@\"' "
             "> " + _RUNTIME_BIN_DIR + "/gh; "
             "chmod 0700 " + _RUNTIME_BIN_DIR + "/gh; fi; "
-            'if [ -n "${MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE:-}" ]; then '
-            'test -r "$MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"; '
-            'OMNIGENT_API_TOKEN=$(cat "$MOONMIND_OMNIGENT_CONTROL_CREDENTIAL_FILE"); '
-            # The host CLI reads API_TOKEN for HTTP, while its existing tunnel
-            # factory consumes INITIAL_AUTH_TOKEN. Both use this selected
-            # host/runner bearer; neither is stored in the runtime projection.
-            'OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN="$OMNIGENT_API_TOKEN"; '
-            "export OMNIGENT_API_TOKEN OMNIGENT_RUNNER_INITIAL_AUTH_TOKEN; fi; "
-            'exec omnigent host --server "$1" --non-interactive'
+            + authentication_script
+            + 'exec omnigent host --server "$1" --non-interactive'
         )
         return script, environment
 

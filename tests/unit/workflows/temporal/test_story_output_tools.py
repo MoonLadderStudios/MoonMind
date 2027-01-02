@@ -5928,6 +5928,33 @@ _MERGED_HANDOFF = {
 
 
 @pytest.mark.asyncio
+async def test_no_diff_exact_target_with_unverified_criterion_cannot_close():
+    reader = _AdmittedReader(_merged_pr())
+    gate = {"verdict": "FULLY_IMPLEMENTED", "validatedRefs": {"acceptance": {
+        "schemaVersion": "acceptance/v1",
+        "subject": {"repository": "acme/repo", "revision": "d" * 40,
+                    "contentDigest": "git-tree:" + "e" * 40},
+        "scope": {"sourceRef": "acme/repo#4", "sourceDigest": "sha256:scope",
+                  "complete": True, "requirementIds": ["AC-1", "AC-2"]},
+        "completionTarget": {"ref": "refs/heads/main", "revision": "d" * 40,
+                             "contentDigest": "git-tree:" + "e" * 40},
+        "evidence": [{"requirementId": "AC-1", "evidenceRefs": ["test:one"]},
+                     {"requirementId": "AC-2", "unverified": {
+                         "reason": "Missing GPU proof", "verifiableBy": "GPU CI"}}],
+        "freshness": {"policy": "content"},
+    }}}
+    result = await story_tools._update_github_issue_status(
+        {"mode": "finalize_after_pr_or_done", "repository": "acme/repo",
+         "issueNumber": 4, "verificationPayload": gate,
+         "previousOutputs": {"push_status": "no_commits"}},
+        github_service_factory=lambda: reader,
+    )
+    assert result.status == "FAILED"
+    assert "AC-2" in result.outputs["remainingEvidence"]
+    assert "sideEffect" not in result.outputs
+
+
+@pytest.mark.asyncio
 async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
     reader = _AdmittedReader(_merged_pr())
 
@@ -6015,6 +6042,22 @@ async def test_post_merge_handoff_checks_new_disclosure_on_unmarked_body() -> No
         pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
     )
     assert isinstance(reason, story_tools._MergedUnverified)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disclosure", [None, ""])
+async def test_retained_review_gap_requires_explicit_current_disclosure(disclosure) -> None:
+    reader = _AdmittedReader(_merged_pr(), disclosure=disclosure)
+    reason = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+        retained_requirements=("AC-2: Needs GPU CI",),
+    )
+    if disclosure is None:
+        assert isinstance(reason, story_tools._MergedUnverified)
+        assert reason.remaining_requirements == ("AC-2: Needs GPU CI",)
+    else:
+        assert reason is None
 
 
 @pytest.mark.asyncio

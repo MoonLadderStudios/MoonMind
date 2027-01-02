@@ -764,12 +764,105 @@ def test_bootstrap_render_resolves_daemon_visible_bind_sources(
     bootstrap = load("bootstrap")
     from pathlib import Path
 
+    import yaml
+
+    repo = Path(r"C:\moonmind")
+    identity = bootstrap.ensure_identity(tmp_path, repo, 8472)
     rendered = bootstrap.render_compose_file(
         state_dir=tmp_path,
-        repo=Path("C:/moonmind"),
+        repo=repo,
     )
-    content = rendered.read_text()
-    assert "/run/desktop/mnt/host/c/moonmind" in content
+    entry = yaml.safe_load(rendered.read_text())["services"]["controller"]
+    target = "/run/desktop/mnt/host/c/moonmind"
+    assert entry["environment"]["MOONMIND_CONTROLLER_TARGET_REPO"] == target
+    assert f"{target}:{target}:ro" in entry["volumes"]
+    assert identity["repo"] == target
+
+
+@pytest.mark.parametrize(
+    "installed_repo", [r"D:\code\MoonMind", "/run/desktop/mnt/host/d/code/MoonMind"]
+)
+def test_host_refresh_uses_the_same_windows_checkout_from_wsl(
+    controller_path, tmp_path, monkeypatch, capsys, installed_repo
+):
+    import json
+
+    import lock
+    import yaml
+
+    bootstrap = load("bootstrap")
+    monkeypatch.setattr(bootstrap.mounts_mod, "WSL_DRIVE_ROOT", tmp_path / "mnt")
+    repo = tmp_path / "mnt/d/code/MoonMind"
+    state = repo / "deploy/state/controller"
+    secret = bootstrap.ensure_secret(state)
+    original_secret = secret.read_bytes()
+    identity = {
+        "repo": installed_repo,
+        "project": "moonmind-test-repair",
+        "targetProject": "moonmind-test-repair",
+        "targetNetwork": "moonmind-test-repair_link",
+        "port": 8472,
+        "hostPort": 39407,
+    }
+    (state / "controller-identity.json").write_text(json.dumps(identity))
+    sep = "\\" if installed_repo.startswith("D:") else "/"
+    recorded_state = sep.join((installed_repo, "deploy", "state", "controller"))
+    manifest = state / "controller-compose.yaml"
+    manifest.write_text(
+        f'name: {identity["project"]}\n'
+        'services:\n  controller:\n    image: previous\n    user: "1200:1200"\n'
+        '    ports:\n      - "127.0.0.1:39407:8472"\n'
+        f'    environment:\n      MOONMIND_CONTROLLER_TARGET_REPO: "{installed_repo}"\n'
+        f"    volumes:\n      - {recorded_state}:/var/lib/moonmind-controller\n"
+        f"      - {installed_repo}:{installed_repo}:ro\n"
+    )
+    before = manifest.read_bytes()
+    args = ["--state-dir", str(state), "--repo", str(repo)]
+    bootstrap.main(["describe-installation", *args], env={})
+    sources = json.loads(capsys.readouterr().out)["bindSources"]
+    assert sources == {"repo": str(repo), "state": str(state)}
+    assert before == manifest.read_bytes()
+
+    monkeypatch.setattr(bootstrap, "_application_controller_image", lambda *a: "new")
+    monkeypatch.setattr(
+        bootstrap, "controller_image_supports_compose_ownership", lambda *a, **k: True
+    )
+    monkeypatch.setattr(
+        bootstrap,
+        "controller_capabilities",
+        lambda *a: set(bootstrap.REQUIRED_CAPABILITIES),
+    )
+    monkeypatch.setattr(bootstrap, "_ensure_identity_network", lambda *a: None)
+
+    def recreate(directory, project, *args):
+        assert lock.StackLock(directory, "moonmind").probe()
+        config = yaml.safe_load(manifest.read_text())
+        controller = config["services"]["controller"]
+        assert project == config["name"] == identity["project"]
+        assert controller["user"] == "1200:1200"
+        assert controller["image"] == "new"
+        assert controller["ports"] == ["127.0.0.1:39407:8472"]
+        assert controller["environment"]["MOONMIND_CONTROLLER_TARGET_REPO"] == str(repo)
+        assert f"{repo}:{repo}:ro" in controller["volumes"]
+        assert f"{state}:/var/lib/moonmind-controller" in controller["volumes"]
+        return 0
+
+    monkeypatch.setattr(bootstrap, "_compose_up", recreate)
+    assert bootstrap.main(["ensure", *args], env={}) == 0
+    assert bootstrap.load_identity(state) == {**identity, "repo": str(repo)}
+    assert secret.read_bytes() == original_secret
+
+    # A host interruption between writing the file and writing the identity
+    # must be repairable. An unrelated mount in that file must stay untouched.
+    (state / "controller-identity.json").write_text(json.dumps(identity))
+    assert bootstrap.main(["ensure", *args], env={}) == 0
+    assert bootstrap.load_identity(state)["repo"] == str(repo)
+    (state / "controller-identity.json").write_text(json.dumps(identity))
+    foreign = manifest.read_text().replace(f"{state}:", "/other-state:")
+    manifest.write_text(foreign)
+    with pytest.raises(RuntimeError, match="binds"):
+        bootstrap.main(["ensure", *args], env={})
+    assert manifest.read_text() == foreign
 
 
 def _legacy_desktop_binds(compose, mapping):

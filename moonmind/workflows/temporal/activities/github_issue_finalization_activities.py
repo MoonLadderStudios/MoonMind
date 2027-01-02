@@ -266,6 +266,10 @@ async def _apply_failed_attempt_finalization(
             raise ValueError("substitution_denied: finalization must use the controlling claim")
         attempt_id = claim_receipt.attempt_id
         receipts = claim_receipt.finalization_json or {}
+        if receipts.get("publication") and not receipts.get("publication_review"):
+            # A failed status read must never be converted to verified no-work.
+            # The normal local recovery sweep owns the exact publication.
+            raise ValueError("publication_review_pending: accepted PR awaits status recovery")
         if "result" in receipts:
             return dict(receipts["result"])
         claim_receipt = await reconcile_claim_comment(

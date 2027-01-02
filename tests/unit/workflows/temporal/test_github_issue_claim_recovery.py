@@ -1544,3 +1544,33 @@ async def test_merged_partial_handoff_releases_to_normal_search_without_reset(
     )
     assert brief.status == "COMPLETED" and brief.completion_disposition != "idle", brief.outputs
     assert (await store.get("default/next-recurring-partial-run")).issue_number == 3970
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["accepted_commit", "other_commit", "active_host"])
+async def test_accepted_review_candidate_preserves_only_exact_clean_saved_head(journey, monkeypatch, tmp_path, fault):
+    """An open, verified PR can preserve a unique clean commit without a merge."""
+    import json
+    from tests.unit.omnigent.test_claim_recovery_workspace import (
+        capture_saved_workspace, comparison_from_git,
+    )
+
+    state, service, sessions = journey
+    saved, _, workspace, _ = await capture_saved_workspace(tmp_path, monkeypatch, "commit")
+    saved = json.loads(json.dumps(saved))
+    state["comparison_provider"] = comparison_from_git(workspace)
+    await persist_saved_binding(
+        sessions, agent_id="agent", run_id="run", saved=saved,
+        state="cleanup_pending" if fault == "active_host" else "cleaned",
+    )
+    call = recovery._runtime_no_work(
+        IssueClaimStore(sessions), {("agent", "run")},
+        SimpleNamespace(owner="default/parent", repository="example/repo"), service,
+        accepted_head="b" * 40 if fault == "other_commit" else saved["headCommit"],
+    )
+    if fault == "accepted_commit":
+        assert await call == [saved["checkpointRef"]]
+        assert not any("/compare/" in path for path in state.get("reads", []))
+    else:
+        with pytest.raises(ValueError, match="runtime_cleanup_pending|saved_work_requires_recovery"):
+            await call

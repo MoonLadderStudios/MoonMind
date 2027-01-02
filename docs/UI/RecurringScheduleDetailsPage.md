@@ -102,7 +102,7 @@ The frame uses the same header spacing, panel rhythm, status family, action plac
 Default tab behavior:
 
 - **Overview** shows the schedule summary, next run, cadence, timezone, target, policy, and latest dispatch status.
-- **Runs** loads recent and historical runs from `/api/recurring-workflows/{definitionId}/runs`; each spawned run links to its Workflow detail page.
+- **Runs** loads recent and historical runs from `/api/recurring-workflows/{definitionId}/runs`; each spawned run links to its Workflow detail page. Scheduled provider readiness failures close before planning or agent execution, updating one coalesced history entry. The schedule stays enabled, shows Waiting for provider, and checks the same profile on its next native Temporal tick. Run Now retains its explicit behavior.
 - **Configuration** shows editable schedule fields in read-only form until the user chooses **Edit schedule**.
 - **Activity** is optional and may show audit events, reconciliation warnings, and the latest Temporal describe metadata when available.
 
@@ -122,8 +122,9 @@ The page needs the following schedule data:
 | `timezone` | Cadence timezone |
 | `nextRunAt` | Summary card and overview fact |
 | `lastScheduledFor` | Recent-run summary |
-| `lastDispatchStatus` | Attention/error state |
-| `lastDispatchError` | Error detail |
+| `lastDispatchStatus` | Dispatch, error or deferred provider readiness |
+| `lastDispatchError` | Typed readiness reason or error detail |
+| `providerReadinessWait` | Coalesced count, first and last deferred occurrence, reason, and recovery status |
 | `scopeType` / `scopeRef` | Legacy provenance only; never visibility or action authorization |
 | `permissions` / `actions` | Backend-owned action availability and disabled reasons |
 | `providerProfile` | Provider Profile the saved target names; null when it names none |

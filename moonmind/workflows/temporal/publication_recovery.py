@@ -315,6 +315,19 @@ class PublicationReconciliationDecision(BaseModel):
     )
 
 
+def pull_request_matches_candidate(
+    *, expected_head_ref, expected_base_ref, expected_head_sha,
+    observed_head_ref, observed_base_ref, observed_head_sha, observed_url,
+) -> bool:
+    """One exact-head/base identity check for publication and review recovery."""
+    return all((
+        observed_head_ref == expected_head_ref,
+        observed_base_ref == expected_base_ref,
+        observed_head_sha == expected_head_sha,
+        bool(observed_url),
+    ))
+
+
 def reconcile_publication_state(
     contract: PublicationRecoveryContract,
     observation: PublicationObservation,
@@ -347,14 +360,14 @@ def reconcile_publication_state(
                 mutationAllowed=False,
             )
     if observation.pull_request_exists:
-        matches = all(
-            (
-                observation.pull_request_head_ref == contract.intent.head_ref,
-                observation.pull_request_base_ref == contract.intent.base_ref,
-                observation.pull_request_head_sha
-                == contract.continuation.expected_head_sha,
-                bool(observation.pull_request_url),
-            )
+        matches = pull_request_matches_candidate(
+            expected_head_ref=contract.intent.head_ref,
+            expected_base_ref=contract.intent.base_ref,
+            expected_head_sha=contract.continuation.expected_head_sha,
+            observed_head_ref=observation.pull_request_head_ref,
+            observed_base_ref=observation.pull_request_base_ref,
+            observed_head_sha=observation.pull_request_head_sha,
+            observed_url=observation.pull_request_url,
         )
         draft_matches = (
             contract.intent.mode != "draft_pr"

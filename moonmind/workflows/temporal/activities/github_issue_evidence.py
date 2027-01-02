@@ -56,6 +56,7 @@ async def collect_github_issue_evidence(
         artifact_names=payload.get("artifactNames") or (),
         verify_candidate_only=action == "verify_candidate",
         pull_request_url=str(payload.get("pullRequestUrl") or ""),
+        **({"dispatch_receipt": payload["dispatchReceipt"]} if "dispatchReceipt" in payload else {}),
     )
     files = observed.pop("files", [])
     result = {

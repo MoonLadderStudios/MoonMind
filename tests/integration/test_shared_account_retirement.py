@@ -1,6 +1,7 @@
 """GH4354: historical Alembic, populated conversion and real API process restart."""
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -47,18 +48,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @asynccontextmanager
 async def serve_api(env, tmp_path, attempt):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
     log_path = tmp_path / f"api-{attempt}.log"
     with log_path.open("w") as log:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "tests.helpers.account_free_api_process"],
-            cwd=ROOT,
-            env={**env, "GH4354_PORT": str(port)},
-            stdout=log,
-            stderr=log,
-        )
+        # Keep the kernel-selected listener reserved until the API child owns
+        # it. Never reopen a released port while other pytest workers may be
+        # starting a Temporal gateway or another HTTP server.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            port = sock.getsockname()[1]
+            process = subprocess.Popen(
+                [sys.executable, "-m", "tests.helpers.account_free_api_process"],
+                cwd=ROOT,
+                env={
+                    **env,
+                    "GH4354_PORT": str(port),
+                    "GH4354_LISTEN_FD": str(sock.fileno()),
+                },
+                pass_fds=(sock.fileno(),),
+                stdout=log,
+                stderr=log,
+            )
         try:
             async with httpx.AsyncClient(
                 base_url=f"http://127.0.0.1:{port}", trust_env=False
@@ -67,7 +77,22 @@ async def serve_api(env, tmp_path, attempt):
                     while True:
                         assert process.poll() is None, log_path.read_text()[-3000:]
                         try:
-                            await client.get("/healthz")
+                            health = await client.get("/healthz")
+                            try:
+                                payload = health.json()
+                            except ValueError:
+                                payload = None
+                            # 503 is expected for an unconverted multi-account
+                            # database. Validate the API contract, not merely
+                            # whether an arbitrary HTTP server answered.
+                            assert (
+                                health.status_code in (200, 503)
+                                and isinstance(payload, dict)
+                                and payload.get("status") in ("ok", "degraded")
+                                and payload.get("db") in ("connected", "unreachable")
+                                and payload.get("auth_readiness") in ("ready", "conversion_required")
+                                and isinstance(payload.get("operator_admission_ready"), bool)
+                            ), f"Unexpected API health response: {health.status_code} {health.text}"
                             break
                         except httpx.TransportError:
                             await asyncio.sleep(0.05)
@@ -79,6 +104,51 @@ async def serve_api(env, tmp_path, attempt):
             except subprocess.TimeoutExpired:
                 process.kill()
                 await asyncio.to_thread(process.wait, timeout=10)
+
+
+@pytest.mark.parametrize("health_status", [200, 503, 404])
+async def test_serve_api_reserves_listener_and_checks_readiness(
+    monkeypatch, tmp_path, health_status
+):
+    """A competing Temporal gateway cannot take our fixture's selected port."""
+    original_popen = subprocess.Popen
+
+    def launch_probe(_command, **kwargs):
+        # Deterministically attempt the competing bind in the original gap
+        # between port selection and child startup. No PostgreSQL is required.
+        with socket.socket() as competitor:
+            with pytest.raises(OSError) as collision:
+                competitor.bind(("127.0.0.1", int(kwargs["env"]["GH4354_PORT"])))
+            assert collision.value.errno == errno.EADDRINUSE
+        script = """
+import os, socket, uvicorn
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+status = int(os.environ['GH4354_TEST_STATUS'])
+app = FastAPI()
+@app.get('/healthz')
+async def healthz():
+    body = ({'code': 5, 'message': 'Not Found'} if status == 404 else {
+        'status': 'ok' if status == 200 else 'degraded', 'db': 'connected',
+        'auth_readiness': 'ready' if status == 200 else 'conversion_required',
+        'operator_admission_ready': status == 200,
+    })
+    return JSONResponse(status_code=status, content=body)
+with socket.socket(fileno=int(os.environ['GH4354_LISTEN_FD'])) as listener:
+    config = uvicorn.Config(app, proxy_headers=False, log_level='warning')
+    uvicorn.Server(config).run(sockets=[listener])
+"""
+        return original_popen([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch_probe)
+    env = {**os.environ, "GH4354_TEST_STATUS": str(health_status)}
+    if health_status == 404:
+        with pytest.raises(AssertionError, match="Unexpected API health response"):
+            async with serve_api(env, tmp_path, "foreign"):
+                pytest.fail("Foreign gateway was mistaken for the API")
+    else:
+        async with serve_api(env, tmp_path, "moonmind") as client:
+            assert (await client.get("/healthz")).status_code == health_status
 
 
 @pytest.mark.parametrize(
