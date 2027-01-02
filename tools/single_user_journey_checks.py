@@ -691,9 +691,14 @@ def populate(
     )
 
 
+# These synthetic credentials prove owner-scoped storage and schedule binding,
+# not provider readiness. Keep them on the built-in Codex API-key configuration
+# so OpenCode's real background catalog/credential revalidation cannot consume
+# the same manager lane as the controlled free-provider generation journey.
+# Both upgrade revisions support the selected profile's Omnigent configuration.
 OWNED_PROFILE = {
-    "runtime_id": "opencode",
-    "provider_id": "opencode-go",
+    "runtime_id": "codex_cli",
+    "provider_id": "openai",
     "authentication_method": "api_key",
 }
 

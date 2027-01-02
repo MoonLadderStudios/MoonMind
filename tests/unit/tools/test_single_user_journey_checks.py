@@ -1334,3 +1334,119 @@ def test_generated_save_and_cleanup_acknowledgement_retries_accept_equivalent_ev
     api.other_cleanup["results"]["host"] = {"containerRemoved": False}
     with pytest.raises(journey.JourneyFailure, match="cleanup"):
         journey.verify_generated_output(api, state)
+
+
+def test_owner_fixture_uses_distinct_runtime_without_losing_bound_launch_evidence(
+    monkeypatch,
+):
+    """Synthetic ownership credentials must not occupy the generated provider lane."""
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlsplit
+    from api_service.api.routers.provider_profiles import (
+        ProviderProfileCreate,
+        _activate_selected_api_key_refs,
+        _normalized_create_values,
+    )
+    from api_service.services.provider_profile_creation_presets import (
+        ProviderProfileAuthenticationMethod,
+        get_provider_profile_creation_preset,
+    )
+    from moonmind.omnigent.bootstrap.provider_revalidation import OPENCODE_RUNTIME_ID
+    from moonmind.omnigent.harness_platform.materializers import provider_config_endpoint
+
+    class OwnerApi:
+        def __init__(self, owner):
+            self.owner = owner
+            self.profile = None
+            self.target = None
+
+        def json(self, method, path, *, body=None, expect=()):
+            if method == "GET" and path.startswith(
+                "/api/v1/provider-profiles/creation-preset?"
+            ):
+                options = {
+                    key: values[0]
+                    for key, values in parse_qs(urlsplit(path).query).items()
+                }
+                preset = get_provider_profile_creation_preset(
+                    runtime_id=options["runtime_id"],
+                    provider_id=options["provider_id"],
+                    authentication_method=ProviderProfileAuthenticationMethod(
+                        options["authentication_method"]
+                    ),
+                )
+                return {
+                    "version": preset.version,
+                    "fields": {
+                        "secret_ref_roles": {
+                            "value": preset.fields["secret_ref_roles"].value
+                        }
+                    },
+                }
+            if path == "/api/v1/secrets":
+                return {"slug": body["slug"]}
+            if path == "/api/v1/repository-connections/pat":
+                return {"id": f"connection-{self.owner}"}
+            if path == "/api/v1/provider-profiles":
+                authored = ProviderProfileCreate.model_validate(body)
+                values = _normalized_create_values(authored)
+                _activate_selected_api_key_refs(body=authored, values=values)
+                self.profile = SimpleNamespace(**values)
+                assert self.profile.runtime_id != OPENCODE_RUNTIME_ID
+                assert self.profile.enabled and self.profile.auth_state == "connected"
+                assert provider_config_endpoint(self.profile)[0] is not None
+                return {"profile_id": f"profile-{self.owner}"}
+            if path == "/api/recurring-workflows":
+                self.target = body["target"]["initialParameters"]
+                return {"id": f"schedule-{self.owner}"}
+            raise AssertionError(path)
+
+    launches = {}
+
+    def launch(api, work, *, timeout):
+        runtime = api.target["task"]["runtime"]
+        # The fixture still asks for the default Omnigent admission path,
+        # never the native/direct path that lacks a retained Agent Profile snapshot.
+        assert runtime == {"providerProfileRef": work["profileId"]}
+        assert api.target["repository"]["connectionRef"] == work["connectionId"]
+        assert work["privateSecret"] in api.profile.secret_refs["openai_api_key"]
+        run = {
+            "workflowId": f"run-{api.owner}",
+            "namespace": "default",
+            "temporalRunId": f"temporal-{api.owner}",
+        }
+        work["runs"].append(run)
+        launches[run["workflowId"]] = {
+            "owner": None if api.owner == "operator" else api.owner,
+            "parameters": {
+                "agentProfileSnapshot": {"providerProfileRef": work["profileId"]},
+                "repository": api.target["repository"],
+            },
+        }
+        return run
+
+    monkeypatch.setattr(journey, "launch_owned_schedule", launch)
+    monkeypatch.setattr(
+        journey, "attach_artifact", lambda *args, **kwargs: {"artifactId": "fixture"}
+    )
+    monkeypatch.setattr(
+        journey, "owned_work_view", lambda _api, work: {"profileId": work["profileId"]}
+    )
+
+    works = {
+        name: journey.save_owned_work(OwnerApi(name), timeout=1)
+        for name in ("operator", "second", "third")
+    }
+    state = {
+        "ownedWork": works["operator"],
+        "owners": {
+            name: {"ownerId": name, "work": works[name]} for name in ("second", "third")
+        },
+    }
+    journey.owned_launches(state, launches)
+    assert len({work["profileId"] for work in works.values()}) == 3
+    launches["run-third"]["parameters"]["agentProfileSnapshot"]["providerProfileRef"] = (
+        works["second"]["profileId"]
+    )
+    with pytest.raises(journey.JourneyFailure, match="started with"):
+        journey.owned_launches(state, launches)
