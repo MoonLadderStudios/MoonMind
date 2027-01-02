@@ -33,6 +33,7 @@ from api_service.services.provider_account_usage import ProviderAccountUsageServ
 from api_service.services.provider_account_usage_collection import (
     TemporalAccountUsageDispatcher,
 )
+from api_service.services.provider_profile_service import guided_oauth_volume_ref
 from moonmind.provider_profiles.account_usage import (
     AccountUsageFailureCode,
     RefreshTrigger,
@@ -325,10 +326,19 @@ async def test_idle_attempt_probes_read_only_under_the_grant(env) -> None:
     assert row["refresh_state"] == "idle" and row["usage_json"]["windows"]
 
 
+@pytest.mark.parametrize("reserved_volume", [True, False], ids=["enrolled", "unreserved"])
 async def test_a_refresh_reads_the_credential_home_of_its_profiles_owner(
-    env, monkeypatch
+    env, monkeypatch, reserved_volume
 ) -> None:
-    await add_profiles(env.sessions, make_profile("alice", owner_id=str(uuid4())))
+    # Non-operator profiles enroll into their reserved volume, not an arbitrary
+    # legacy operator volume. An invalid row must not trigger a credential probe.
+    volume_ref = (
+        guided_oauth_volume_ref(runtime_id="codex_cli", profile_id="alice")
+        if reserved_volume else "alice-volume"
+    )
+    await add_profiles(
+        env.sessions, make_profile("alice", owner_id=str(uuid4()), volume_ref=volume_ref)
+    )
     async with env.sessions() as session:
         await (await session.connection()).run_sync(
             TemporalExecutionCanonicalRecord.__table__.create
@@ -379,9 +389,13 @@ async def test_a_refresh_reads_the_credential_home_of_its_profiles_owner(
 
     result = await usage.run_idle_probe(await _granted(env, request))
 
-    assert result["status"] == "observed"
-    [run] = env.runner.runs
-    assert run["home"].volume_ref == "alice-volume"
+    if reserved_volume:
+        assert result["status"] == "observed"
+        [run] = env.runner.runs
+        assert run["home"].volume_ref == volume_ref
+    else:
+        assert result["status"] == "obsolete"
+        assert not env.runner.runs
 
 
 async def test_active_generic_binding_routes_to_its_owner_with_trusted_binding(
