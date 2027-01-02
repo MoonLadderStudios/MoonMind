@@ -345,27 +345,28 @@ def test_dashboard_ui_info_endpoint_exposes_spa_boundary(client: TestClient) -> 
     configuration_destinations = [
         item
         for item in payload["destinations"]
-        if item.get("menuGroupKey") == "configuration"
+        if item.get("navigationGroup") == "settings"
     ]
     assert [item["key"] for item in configuration_destinations] == [
         "settings-providers-secrets",
+        "skills",
         "settings-operations",
     ]
     skills_destination = next(
         item for item in payload["destinations"] if item["key"] == "skills"
     )
-    assert skills_destination["navigationGroup"] == "system"
+    assert skills_destination["navigationGroup"] == "settings"
     assert skills_destination["displayMode"] == "skills-list"
     recurring_destination = next(
         item for item in payload["destinations"] if item["key"] == "recurring"
     )
-    assert recurring_destination["navigationGroup"] == "system"
+    assert recurring_destination["navigationGroup"] == "primary"
     primary_keys = [
         item["key"]
         for item in payload["destinations"]
         if item["navigationGroup"] == "primary"
     ]
-    assert primary_keys == ["workflows", "create"]
+    assert primary_keys == ["workflows", "recurring", "security", "create"]
     assert payload["endpoints"]["workflows"] == "/api/executions"
     # No route serves a workflow update/event stream, so none is advertised;
     # each dashboard query owns its own polling.

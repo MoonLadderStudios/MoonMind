@@ -257,7 +257,7 @@ describe("SchedulesPage", () => {
     mockScheduleDetailFetch(fetchSpy);
     renderWithClient(<SchedulesPage payload={detailPayload} />);
     await screen.findByRole('heading', { name: detailSchedule.name });
-    const sidebar = screen.getByRole('complementary', { name: 'Recurring schedule navigation' });
+    const sidebar = screen.getByRole('complementary', { name: 'Schedule navigation' });
     expect(within(sidebar).queryByRole('searchbox')).toBeNull();
     expect(within(sidebar).getByRole('link', { name: 'Create recurring schedule' }).getAttribute('href'))
       .toBe('/workflows/new?scheduleMode=recurring');
@@ -317,8 +317,8 @@ describe("SchedulesPage", () => {
 
     renderWithClient(<SchedulesPage payload={{ ...mockPayload, apiBase: "/loading-api" }} />);
 
-    expect(screen.getByRole("heading", { name: "Recurring Schedules" })).toBeTruthy();
-    expect(screen.getByText("Recurring list loading placeholder").closest('[role="status"]')).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Schedules" })).toBeTruthy();
+    expect(screen.getByText("Schedules list loading placeholder").closest('[role="status"]')).toBeTruthy();
     expect(screen.queryByTestId("loading-placeholder-metric-strip")).toBeNull();
     expect(screen.getByTestId("loading-placeholder-table")).toBeTruthy();
     resolveFetch({
@@ -354,10 +354,10 @@ describe("SchedulesPage", () => {
     expect(await screen.findByText("Daily repository sweep")).not.toBeNull();
     const headings = screen.getAllByRole("heading", { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(headings[0]?.textContent).toBe("Recurring Schedules");
+    expect(headings[0]?.textContent).toBe("Schedules");
     expect(headings[0]?.hasAttribute("data-recurring-table-title")).toBe(true);
     expect(headings[0]?.className).toBe("sr-only");
-    expect(document.title).toBe("Recurring Schedules | MoonMind");
+    expect(document.title).toBe("Schedules | MoonMind");
   });
 
   it("renders mobile configuration cards only at the mobile breakpoint", async () => {
@@ -1154,10 +1154,10 @@ describe("SchedulesPage", () => {
     )).toBe(true);
     expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/console/schedules/schedule-alpha")).toBe(true);
     expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/console/schedules/schedule-alpha/runs?limit=200")).toBe(true);
-    expect(screen.getByRole("complementary", { name: "Recurring schedule navigation" })).not.toBeNull();
+    expect(screen.getByRole("complementary", { name: "Schedule navigation" })).not.toBeNull();
     const sidebarTable = screen.getByRole("table", { name: "Recurring schedule list table slice" });
     expect(sidebarTable).not.toBeNull();
-    expect(within(sidebarTable).getByRole("columnheader").textContent).toContain("Recurring");
+    expect(within(sidebarTable).getByRole("columnheader").textContent).toContain("Schedules");
     expect(screen.queryByRole("searchbox", { name: "Recurring schedule sidebar filter" })).toBeNull();
     expect(screen.getByRole("link", { name: /Nightly detail sweep/ }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("button", { name: "Edit schedule" })).not.toBeNull();

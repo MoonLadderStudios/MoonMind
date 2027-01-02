@@ -135,7 +135,6 @@ class DashboardDestination:
     capability_key: str
     endpoint_key: str | None = None
     display_mode: str | None = None
-    menu_group_key: str | None = None
     page: str = "dashboard"
     data_wide_panel: bool = True
 
@@ -154,8 +153,6 @@ class DashboardDestination:
             payload["endpointKey"] = self.endpoint_key
         if self.display_mode is not None:
             payload["displayMode"] = self.display_mode
-        if self.menu_group_key is not None:
-            payload["menuGroupKey"] = self.menu_group_key
         return payload
 
 
@@ -178,6 +175,31 @@ DASHBOARD_DESTINATIONS: tuple[DashboardDestination, ...] = (
         page="workflows-workspace",
     ),
     DashboardDestination(
+        key="recurring",
+        label="Schedules",
+        icon_key="moon",
+        canonical_path="/schedules",
+        path_patterns=("/schedules", "/schedules/:definitionId"),
+        navigation_group="primary",
+        page_classification="workspace",
+        capability_key="schedules",
+        endpoint_key="schedules",
+        display_mode="recurring-list",
+        page="schedules",
+    ),
+    DashboardDestination(
+        key="security",
+        label="Security",
+        icon_key="shield-check",
+        canonical_path="/security",
+        path_patterns=("/security", "/security/assessments", "/security/targets", "/security/reports"),
+        navigation_group="primary",
+        page_classification="workspace",
+        capability_key="settingsInstance",
+        endpoint_key="settings",
+        page="security",
+    ),
+    DashboardDestination(
         key="create",
         label="Create",
         icon_key="rocket",
@@ -189,17 +211,16 @@ DASHBOARD_DESTINATIONS: tuple[DashboardDestination, ...] = (
         page="workflows-workspace",
     ),
     DashboardDestination(
-        key="recurring",
-        label="Recurring",
-        icon_key="moon",
-        canonical_path="/schedules",
-        path_patterns=("/schedules", "/schedules/:definitionId"),
-        navigation_group="system",
-        page_classification="workspace",
-        capability_key="schedules",
-        endpoint_key="schedules",
-        display_mode="recurring-list",
-        page="schedules",
+        key="settings-providers-secrets",
+        label="Providers & Secrets",
+        icon_key="settings",
+        canonical_path="/settings/providers-secrets",
+        path_patterns=("/settings/providers-secrets",),
+        navigation_group="settings",
+        page_classification="utility",
+        capability_key="settingsProvidersSecrets",
+        endpoint_key="settings",
+        page="settings",
     ),
     DashboardDestination(
         key="skills",
@@ -207,7 +228,7 @@ DASHBOARD_DESTINATIONS: tuple[DashboardDestination, ...] = (
         icon_key="sparkles",
         canonical_path="/skills",
         path_patterns=("/skills/*",),
-        navigation_group="system",
+        navigation_group="settings",
         page_classification="workspace",
         capability_key="skills",
         endpoint_key="skills",
@@ -215,12 +236,24 @@ DASHBOARD_DESTINATIONS: tuple[DashboardDestination, ...] = (
         page="skills",
     ),
     DashboardDestination(
+        key="settings-operations",
+        label="Operations",
+        icon_key="settings",
+        canonical_path="/settings/operations",
+        path_patterns=("/settings/operations",),
+        navigation_group="settings",
+        page_classification="utility",
+        capability_key="settingsOperations",
+        endpoint_key="settings",
+        page="settings",
+    ),
+    DashboardDestination(
         key="omnigent-agents",
         label="Agents",
         icon_key="bot",
         canonical_path="/omnigent/agents",
         path_patterns=("/omnigent/agents/*",),
-        navigation_group="operations",
+        navigation_group="advanced",
         page_classification="collection",
         capability_key="omnigentAgents",
         endpoint_key="omnigentAgents",
@@ -232,7 +265,7 @@ DASHBOARD_DESTINATIONS: tuple[DashboardDestination, ...] = (
         icon_key="shield-check",
         canonical_path="/omnigent/policies",
         path_patterns=("/omnigent/policies/*",),
-        navigation_group="operations",
+        navigation_group="advanced",
         page_classification="collection",
         capability_key="omnigentPolicies",
         endpoint_key="omnigentPolicies",
@@ -240,53 +273,15 @@ DASHBOARD_DESTINATIONS: tuple[DashboardDestination, ...] = (
     ),
     DashboardDestination(
         key="artifacts",
-        label="Artifacts",
+        label="Run files",
         icon_key="archive",
         canonical_path="/artifacts",
         path_patterns=("/artifacts/*", "/observability/*"),
-        navigation_group="operations",
+        navigation_group="advanced",
         page_classification="collection",
         capability_key="artifacts",
         endpoint_key="artifacts",
         page="artifacts",
-    ),
-    DashboardDestination(
-        key="security",
-        label="Security",
-        icon_key="shield-check",
-        canonical_path="/security",
-        path_patterns=("/security", "/security/assessments", "/security/targets", "/security/reports"),
-        navigation_group="operations",
-        page_classification="workspace",
-        capability_key="settingsInstance",
-        endpoint_key="settings",
-        page="security",
-    ),
-    DashboardDestination(
-        key="settings-providers-secrets",
-        label="Providers & Secrets",
-        icon_key="settings",
-        canonical_path="/settings/providers-secrets",
-        path_patterns=("/settings/providers-secrets",),
-        navigation_group="system",
-        page_classification="utility",
-        capability_key="settingsProvidersSecrets",
-        endpoint_key="settings",
-        menu_group_key="configuration",
-        page="settings",
-    ),
-    DashboardDestination(
-        key="settings-operations",
-        label="Operations",
-        icon_key="settings",
-        canonical_path="/settings/operations",
-        path_patterns=("/settings/operations",),
-        navigation_group="system",
-        page_classification="utility",
-        capability_key="settingsOperations",
-        endpoint_key="settings",
-        menu_group_key="configuration",
-        page="settings",
     ),
 )
 

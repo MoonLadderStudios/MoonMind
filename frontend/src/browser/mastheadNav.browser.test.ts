@@ -30,12 +30,10 @@ const MASTHEAD_MARKUP = `
       <nav class="route-nav" id="dashboard-nav" aria-label="MoonMind navigation">
         <div class="route-nav-primary">
           <a href="/workflows" class="active">Workflows</a>
+          <a href="/schedules">Schedules</a>
+          <a href="/security">Security</a>
           <a href="/workflows/new">Create</a>
-          <a href="/schedules">Recurring</a>
-          <a href="/skills">Skills</a>
-        </div>
-        <div class="dashboard-system-menu">
-          <button type="button" class="dashboard-system-trigger">System</button>
+          <a href="/settings/providers-secrets">Settings</a>
         </div>
       </nav>
     </div>
@@ -133,7 +131,7 @@ describe('compact masthead navigation drawer', () => {
             <div class="route-nav-primary">
               <a href="/workflows" class="active">Workflows</a>
               <a href="/workflows/new">Create</a>
-              <a href="/schedules">Recurring</a>
+              <a href="/schedules">Schedules</a>
             </div>
           </nav>
         </div>

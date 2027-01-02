@@ -878,8 +878,8 @@ function RecurringScheduleStateIcon({ schedule }: { schedule: Schedule }) {
 }
 
 function RecurringTableTitle() {
-  useDocumentTitle('Recurring Schedules');
-  return <h1 className="sr-only" tabIndex={-1} data-recurring-table-title>Recurring Schedules</h1>;
+  useDocumentTitle('Schedules');
+  return <h1 className="sr-only" tabIndex={-1} data-recurring-table-title>Schedules</h1>;
 }
 
 function RecurringScheduleSidebar({
@@ -914,15 +914,15 @@ function RecurringScheduleSidebar({
   );
   return (
     <CollectionSidebar
-      landmarkLabel="Recurring schedule navigation"
+      landmarkLabel="Schedule navigation"
       tableLabel="Recurring schedule list table slice"
-      header="Recurring"
+      header="Schedules"
       className="recurring-collection-sidebar"
       headerContent={(
         <div role="rowgroup" className="workflow-workspace-sidebar-header">
           <div role="row" className="workflow-workspace-sidebar-header-row">
             <div role="columnheader" className="workflow-workspace-sidebar-header-cell recurring-sidebar-heading">
-              <span className="workflow-workspace-sidebar-header-title">Recurring</span>
+              <span className="workflow-workspace-sidebar-header-title">Schedules</span>
               <a href="/workflows/new?scheduleMode=recurring" className="mm-button mm-button--primary skills-create-nav-button" aria-label="Create recurring schedule" title="Create recurring schedule">
                 <Plus size={18} aria-hidden="true" />
               </a>
@@ -941,7 +941,7 @@ function RecurringScheduleSidebar({
       loadingCopy="Loading recurring schedules..."
       emptyCopy="No recurring schedules yet."
       filteredEmptyCopy="No recurring schedules match the current filter."
-      errorCopy="Recurring schedule navigation is unavailable."
+      errorCopy="Schedule navigation is unavailable."
       currentRowCopy="Current recurring schedule"
       rowFocusAttribute="data-recurring-sidebar-row-focus"
     />
@@ -1236,7 +1236,7 @@ function ScheduleDetailPage({
       <div className="schedules-detail-title">
         {listDisplayMode === 'sidebar' ? <p className="schedules-detail-context">Schedule</p> : null}
         <nav className="page-meta" aria-label="Breadcrumb">
-          <a href="/schedules">Recurring</a>
+          <a href="/schedules">Schedules</a>
           <span>/</span>
           <span>{schedule.name}</span>
         </nav>
@@ -2209,7 +2209,7 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
     <div className="schedules-page stack">
       <RouterSearchListener onSearchChange={adoptUrlSearch} />
       <RecurringTableTitle />
-      <section className="schedules-table-panel" aria-label="Recurring schedule list">
+      <section className="schedules-table-panel" aria-label="Schedules list">
         <Button
           variant="icon"
           className="schedules-mobile-filter-entry"

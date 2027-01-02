@@ -353,7 +353,7 @@ Exercise these states through browser tests or artifact review when changing das
 
 ### 10.1 Page navigation and collection sidebars
 
-Page links render in the masthead and the proposed Settings list, as `docs/UI/CollectionWorkspaceLayout.md` defines. Collection sidebars are contextual entity lists, not another home for page navigation.
+Page links render in the masthead and the Settings list, as `docs/UI/CollectionWorkspaceLayout.md` defines. Collection sidebars are contextual entity lists, not another home for page navigation.
 
 Page-navigation rules:
 
@@ -693,7 +693,7 @@ component/style owners — not a parallel mobile tree:
 
 Prove repairs with `frontend/src/browser/mobileOverflow.browser.test.tsx`,
 which renders the production Agents, Policies, Providers & Secrets,
-Operations, and Artifacts pages in the dashboard shell
+Operations, and Run files pages in the dashboard shell
 at phone, short-landscape, tablet, and desktop sizes plus 200% text in the
 dark theme, and drives their real filter/retry/refresh, policy
 detail/editor, Provider edit/save, and enrollment-drawer journeys; `frontend/src/browser/settingsMobileGutters.browser.test.tsx`

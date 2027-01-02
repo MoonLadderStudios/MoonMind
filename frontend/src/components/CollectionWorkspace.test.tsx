@@ -58,7 +58,7 @@ describe('CollectionWorkspace', () => {
     }
     expect(skillsPage).not.toContain('sidebar={<nav');
     expect(skillsPage).toContain('landmarkLabel="Skill navigation"');
-    expect(recurringPage).toContain('landmarkLabel="Recurring schedule navigation"');
+    expect(recurringPage).toContain('landmarkLabel="Schedule navigation"');
     expect(workflowSidebar).toContain('landmarkLabel="Workflow navigation"');
   });
 });

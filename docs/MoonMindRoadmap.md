@@ -90,7 +90,7 @@ Source fixes, cloud changes, and publication follow the admitted request. An aut
 
 # Milestone 3: Make MoonMind Feel Smaller
 
-Simplification is continuous and begins now, not after the other milestones. Improve the existing Create, Settings, Workflow Detail, and Chat surfaces rather than build new wizards and dashboards for every subsystem. Two proposed designs serve this: one [Review](UI/ReviewPage.md) page for judging any kind of output, and [navigation](UI/CollectionWorkspaceLayout.md) that keeps only the pages where work happens in the top bar.
+Simplification is continuous and begins now, not after the other milestones. Improve the existing Create, Settings, Workflow Detail, and Chat surfaces rather than build new wizards and dashboards for every subsystem. The dashboard [navigation](UI/CollectionWorkspaceLayout.md) keeps the daily work pages in the top bar; a proposed [Review](UI/ReviewPage.md) page provides one place to judge any kind of output.
 
 One operator uses ordinary and advanced views. These are disclosure levels, not human-role tiers or a new global advanced-mode state machine. Standard forms show useful choices and preserve explicit drafts. Backend declarations supply supported choices, while stale requests and unavailable advisory catalogs do not overwrite valid configuration or block unrelated edits.
 

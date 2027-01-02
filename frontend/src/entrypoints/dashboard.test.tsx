@@ -9,11 +9,9 @@ import {
 } from 'vitest';
 
 import type { BootPayload } from '../boot/parseBootPayload';
-import { DashboardSystemMenu } from '../components/DashboardSystemMenu';
 import { act, fireEvent, renderWithClient, screen, waitFor, within } from '../utils/test-utils';
 import { DashboardApp } from './dashboard-app';
 import { navigateTo } from '../lib/navigation';
-import { MemoryRouter, useLocation } from 'react-router-dom';
 import {
   readDashboardPreferences,
   resetDashboardPreferences,
@@ -359,330 +357,60 @@ describe('Dashboard shared entry', () => {
     fireEvent.mouseLeave(createLink);
     expect(animatedNavIconMocks.rocketStop).toHaveBeenCalledTimes(1);
 
-    // Recurring and Skills live in the System menu, not the permanent masthead.
-    expect(screen.queryByRole('link', { name: 'Recurring' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Schedules' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Skills' })).toBeNull();
   });
 
-  it('MM-1200 groups enabled non-primary destinations under the System menu', async () => {
+  it('puts daily destinations in the masthead and all setup pages in the Settings rail', async () => {
     window.history.replaceState({}, '', '/workflows');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
-
     await screen.findByText('Workflow list route loaded', {}, { timeout: 10000 });
     const navigation = screen.getByRole('navigation', { name: 'MoonMind navigation' });
-    expect(Array.from(navigation.querySelectorAll('.route-nav-primary > a')).map((link) => link.textContent?.trim())).toEqual([
-      'Workflows', 'Create',
+    expect(Array.from(navigation.querySelectorAll('.route-nav-primary > a')).map(link => link.textContent?.trim())).toEqual([
+      'Workflows', 'Schedules', 'Security', 'Create', 'Settings',
     ]);
-    expect(screen.queryByRole('link', { name: 'Recurring' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Skills' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Manifests' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Artifacts' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Security' })).toBeNull();
-
-    const trigger = screen.getByRole('button', { name: 'System' });
-    fireEvent.click(trigger);
-    expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('menuitem', { name: 'Recurring' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Skills' })).toBeTruthy();
-    expect(screen.getByText('Workflow resources')).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Manifests' })).toBeNull();
-    expect(screen.getByRole('menuitem', { name: 'Artifacts' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Security' }).getAttribute('href')).toBe('/security');
-    const configuration = screen.getByText('Configuration').closest('.dashboard-system-menu-section');
-    expect(configuration).not.toBeNull();
-    expect(within(configuration as HTMLElement).getAllByRole('menuitem').map((item) => item.textContent?.trim())).toEqual([
-      'Providers & Secrets', 'Operations',
+    expect(screen.queryByRole('link', { name: 'Review' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Settings navigation' })).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/settings/providers-secrets'));
+    const rail = await screen.findByRole('navigation', { name: 'Settings navigation' });
+    expect(within(rail).getAllByRole('link').map(link => link.textContent?.trim())).toEqual([
+      'Providers & Secrets', 'Skills', 'Operations', 'Run files',
     ]);
-    expect(screen.getAllByText('Configuration')).toHaveLength(1);
-    expect(screen.queryByRole('menuitem', { name: 'Remediation' })).toBeNull();
-
-    const first = screen.getByRole('menuitem', { name: 'Recurring' });
-    first.focus();
-    fireEvent.keyDown(first, { key: 'End' });
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Operations' }));
-    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
-    expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    expect(document.activeElement).toBe(trigger);
-
-    // No skew alert when the server does not report a drifted registry.
-    expect(document.querySelector('[data-ui-version-skew]')).toBeNull();
+    expect(within(rail).getByRole('link', { name: 'Providers & Secrets' }).getAttribute('aria-current')).toBe('page');
+    fireEvent.click(within(rail).getByRole('link', { name: 'Operations' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/settings/operations'));
+    expect(screen.getByRole('link', { name: 'Settings' }).classList.contains('active')).toBe(true);
   });
 
   it('leaves the page h1 to the routed page instead of the masthead wordmark', async () => {
     window.history.replaceState({}, '', '/workflows');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
     await screen.findByText('Workflow list route loaded', {}, { timeout: 10000 });
-
     const masthead = document.querySelector('.masthead');
     expect(masthead).not.toBeNull();
     expect(masthead?.querySelector('h1')).toBeNull();
     expect(screen.getByRole('link', { name: 'MoonMind workflows' })).toBeTruthy();
   });
 
-  it('keeps the System menu usable when /api/ui/info fails', async () => {
-    fetchSpy.mockImplementation(() => Promise.resolve({
-      ok: false,
-      status: 503,
-      statusText: 'Service Unavailable',
-      text: async () => 'down',
-      json: async () => ({ detail: 'down' }),
-    } as Response));
+  it('keeps the Settings list usable when /api/ui/info fails', async () => {
+    fetchSpy.mockImplementation(() => Promise.resolve({ ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'down', json: async () => ({ detail: 'down' }) } as Response));
+    window.history.replaceState({}, '', '/settings/providers-secrets');
+    renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
+    const rail = await screen.findByRole('navigation', { name: 'Settings navigation' }, { timeout: 10000 });
+    expect(within(rail).getByRole('link', { name: 'Operations' })).toBeTruthy();
+    expect(await within(rail).findByRole('note', {}, { timeout: 10000 })).toBeTruthy();
+  });
 
+  it('warns on registry drift but keeps capability-gated navigation', async () => {
+    const driftedDestinations = DASHBOARD_DESTINATIONS.map(({ page: _page, dataWidePanel: _wide, ...item }) => ({ ...item })).map(item => item.key === 'recurring' ? { ...item, label: 'Old title' } : item);
+    fetchSpy.mockImplementation(input => Promise.resolve(String(input) === '/api/ui/info' ? { ok: true, json: async () => uiInfo({ buildId: '20990101.1', destinations: driftedDestinations }) } : { ok: false, status: 404, text: async () => 'Unhandled fetch' }) as unknown as Promise<Response>);
     window.history.replaceState({}, '', '/workflows');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
     await screen.findByText('Workflow list route loaded', {}, { timeout: 10000 });
-
-    const trigger = await screen.findByRole('button', { name: 'System' }, { timeout: 10000 });
-    fireEvent.click(trigger);
-    expect(screen.getByRole('menuitem', { name: /Recurring/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Operations/ })).toBeTruthy();
-  });
-
-  it('keeps feature-gated navigation and raises a version-skew alert when the server destination registry drifts', async () => {
-    // Reproduces the deployed regression where a stale JS bundle met a newer
-    // API registry: the old behavior threw the whole uiInfo payload away, so
-    // the System menu (which has no null-uiInfo fallback) silently vanished
-    // while the primary links fell back to a stale layout. The skew must be
-    // loud, and capability-gated navigation must keep working.
-    const driftedDestinations = DASHBOARD_DESTINATIONS
-      .map(({ page: _page, dataWidePanel: _wide, ...item }) => ({ ...item }))
-      .map((item) => (item.key === 'recurring' ? { ...item, pathPatterns: ['/recurring'] } : item));
-
-    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/api/ui/info') {
-        return Promise.resolve({
-          ok: true,
-          json: async () => uiInfo({ buildId: '20990101.1', destinations: driftedDestinations }),
-        } as Response);
-      }
-      return Promise.resolve({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        text: async () => 'Unhandled fetch',
-      } as Response);
-    });
-
-    window.history.replaceState({}, '', '/workflows');
-    renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
-    await screen.findByText('Workflow list route loaded', {}, { timeout: 10000 });
-
-    const banner = await screen.findByRole('alert');
-    expect(banner.textContent).toContain('Dashboard build mismatch');
-    expect(banner.textContent).toContain('20990101.1');
-
-    // uiInfo stays usable: the System menu and its feature-gated entries survive.
-    const trigger = screen.getByRole('button', { name: 'System' });
-    fireEvent.click(trigger);
-    expect(screen.getByRole('menuitem', { name: 'Skills' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Providers & Secrets' })).toBeTruthy();
-  });
-
-  it.each([
-    ['/artifacts/example', 'Artifacts'],
-    ['/observability/example', 'Artifacts'],
-    ['/settings/providers-secrets', 'Settings'],
-    ['/settings/operations', 'Settings'],
-    ['/schedules', 'Recurring'],
-    ['/schedules/nightly-build', 'Recurring'],
-    ['/skills', 'Skills'],
-    ['/skills/speckit-orchestrate', 'Skills'],
-  ])('MM-1200 marks the System menu active and uses the correct trigger for child route %s', (path, label) => {
-    renderWithClient(
-      <MemoryRouter initialEntries={[path]}>
-        <nav aria-label="Test navigation">
-          <a href="/workflows">Workflows</a>
-          <DashboardSystemMenu
-            uiInfo={uiInfo({ features: { ...uiInfo().features, remediationCollection: true } })}
-            mobileDrawerOpen={false}
-          />
-        </nav>
-      </MemoryRouter>,
-    );
-
-    // Configuration children share one stable Settings trigger; other System
-    // destinations retain their selected labels.
-    const trigger = screen.getByRole('button', { name: label });
-    expect(trigger.classList.contains('active')).toBe(true);
-    expect(screen.queryByRole('button', { name: 'System' })).toBeNull();
-    expect(screen.getByRole('link', { name: 'Workflows' }).classList.contains('active')).toBe(false);
-    if (path.startsWith('/settings/') && path !== '/settings/provider-profiles') {
-      expect(trigger.querySelector('.lucide-settings')).not.toBeNull();
-      fireEvent.click(trigger);
-      const activeLink = screen.getByRole('menuitem', {
-        name: path.endsWith('providers-secrets')
-          ? 'Providers & Secrets'
-          : 'Operations',
-      });
-      expect(activeLink.getAttribute('aria-current')).toBe('page');
-      expect(activeLink.classList.contains('active')).toBe(true);
-    }
-  });
-
-  it.each([
-    ['Enter', 'Recurring'],
-    [' ', 'Recurring'],
-    ['ArrowDown', 'Recurring'],
-    ['ArrowUp', 'Operations'],
-  ])('MM-1200 opens System with %s and focuses %s', async (key, expectedItem) => {
-    renderWithClient(
-      <MemoryRouter initialEntries={['/workflows']}>
-        <DashboardSystemMenu uiInfo={uiInfo()} mobileDrawerOpen={false} />
-      </MemoryRouter>,
-    );
-    const trigger = screen.getByRole('button', { name: 'System' });
-    fireEvent.keyDown(trigger, { key });
-
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: expectedItem })));
-  });
-
-  it('MM-1200 supports complete menu focus movement and closes on focus departure', async () => {
-    renderWithClient(
-      <MemoryRouter initialEntries={['/workflows']}>
-        <DashboardSystemMenu uiInfo={uiInfo()} mobileDrawerOpen={false} />
-      </MemoryRouter>,
-    );
-    const trigger = screen.getByRole('button', { name: 'System' });
-    fireEvent.click(trigger);
-    const first = screen.getByRole('menuitem', { name: 'Recurring' });
-    const last = screen.getByRole('menuitem', { name: 'Operations' });
-    first.focus();
-    fireEvent.keyDown(first, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Skills' }));
-    fireEvent.keyDown(document.activeElement as Element, { key: 'ArrowUp' });
-    expect(document.activeElement).toBe(first);
-    fireEvent.keyDown(first, { key: 'End' });
-    expect(document.activeElement).toBe(last);
-    fireEvent.keyDown(last, { key: 'Home' });
-    expect(document.activeElement).toBe(first);
-    fireEvent.blur(first, { relatedTarget: document.body });
-    expect(trigger.getAttribute('aria-expanded')).toBe('false');
-  });
-
-  it('MM-1200 routes selections client-side and closes on selection or outside click', () => {
-    function LocationProbe() {
-      return <output aria-label="Current path">{useLocation().pathname}</output>;
-    }
-    renderWithClient(
-      <MemoryRouter initialEntries={['/workflows']}>
-        <DashboardSystemMenu uiInfo={uiInfo()} mobileDrawerOpen={false} />
-        <LocationProbe />
-      </MemoryRouter>,
-    );
-    const trigger = screen.getByRole('button', { name: 'System' });
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Providers & Secrets' }));
-    expect(screen.getByRole('status', { name: 'Current path' }).textContent).toBe('/settings/providers-secrets');
-    expect(trigger.getAttribute('aria-expanded')).toBe('false');
-
-    fireEvent.click(trigger);
-    fireEvent.pointerDown(document.body);
-    expect(trigger.getAttribute('aria-expanded')).toBe('false');
-  });
-
-  it('MM-1200 renders enabled System children inline on mobile without a nested popover', () => {
-    renderWithClient(
-      <MemoryRouter initialEntries={['/settings/operations']}>
-        <DashboardSystemMenu
-          uiInfo={uiInfo({ features: { ...uiInfo().features, artifacts: false } })}
-          mobileDrawerOpen
-        />
-      </MemoryRouter>,
-    );
-    const inline = screen.getByLabelText('System destinations');
-    expect(inline.querySelector('[role="menu"]')).toBeNull();
-    const configuration = within(inline).getByText('Configuration').closest('.dashboard-system-menu-section');
-    expect(configuration).not.toBeNull();
-    expect(within(configuration as HTMLElement).getAllByRole('link').map((link) => link.textContent?.trim())).toEqual([
-      'Providers & Secrets', 'Operations',
-    ]);
-    expect(within(configuration as HTMLElement).getByRole('link', { name: 'Operations' }).getAttribute('aria-current')).toBe('page');
-    // Recurring and Skills render as normal inline links, not a nested popover.
-    expect(within(inline).getByRole('link', { name: 'Recurring' })).toBeTruthy();
-    expect(within(inline).getByRole('link', { name: 'Skills' })).toBeTruthy();
-    expect(within(inline).getByRole('link', { name: 'Security' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Manifests' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Artifacts' })).toBeNull();
-  });
-
-  it('labels the System trigger with Security on Security workspace routes', () => {
-    renderWithClient(
-      <MemoryRouter initialEntries={['/security/targets']}>
-        <DashboardSystemMenu uiInfo={uiInfo()} mobileDrawerOpen={false} />
-      </MemoryRouter>,
-    );
-    const trigger = screen.getByRole('button', { name: 'Security' });
-    expect(trigger.classList.contains('active')).toBe(true);
-    fireEvent.click(trigger);
-    expect(screen.getByRole('menuitem', { name: 'Security' }).getAttribute('href')).toBe('/security');
-  });
-
-  it('MoonLadderStudios/MoonMind#3817 scopes the Configuration group to exposed children', () => {
-    const features: Record<string, boolean> = { ...uiInfo().features };
-    delete features.settingsOperations;
-    renderWithClient(
-      <MemoryRouter initialEntries={['/settings/providers-secrets']}>
-        <DashboardSystemMenu uiInfo={uiInfo({ features })} mobileDrawerOpen={false} />
-      </MemoryRouter>,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    expect(screen.getAllByText('Configuration')).toHaveLength(1);
-    expect(screen.getByRole('menuitem', { name: 'Providers & Secrets' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Operations' })).toBeNull();
-  });
-
-  it('MoonLadderStudios/MoonMind#3817 omits an unexposed group and disables intentionally unavailable children', () => {
-    const hiddenFeatures: Record<string, boolean> = { ...uiInfo().features };
-    delete hiddenFeatures.settingsProvidersSecrets;
-    delete hiddenFeatures.settingsInstance;
-    delete hiddenFeatures.settingsOperations;
-    const { unmount } = renderWithClient(
-      <MemoryRouter initialEntries={['/workflows']}>
-        <DashboardSystemMenu uiInfo={uiInfo({ features: hiddenFeatures })} mobileDrawerOpen={false} />
-      </MemoryRouter>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'System' }));
-    expect(screen.queryByText('Configuration')).toBeNull();
-    unmount();
-
-    renderWithClient(
-      <MemoryRouter initialEntries={['/workflows']}>
-        <DashboardSystemMenu
-          uiInfo={uiInfo({
-            features: {
-              ...hiddenFeatures,
-              settingsOperations: false,
-            },
-          })}
-          mobileDrawerOpen={false}
-        />
-      </MemoryRouter>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'System' }));
-    expect(screen.getAllByText('Configuration')).toHaveLength(1);
-    const unavailable = screen.getByRole('menuitem', { name: /Operations/ });
-    expect(unavailable.tagName).toBe('SPAN');
-    expect(unavailable.getAttribute('aria-disabled')).toBe('true');
-    expect(unavailable.tabIndex).toBe(-1);
-  });
-
-  it('MoonLadderStudios/MoonMind#3817 includes unavailable destinations in keyboard focus movement', async () => {
-    renderWithClient(
-      <MemoryRouter initialEntries={['/workflows']}>
-        <DashboardSystemMenu
-          uiInfo={uiInfo({ features: { settingsOperations: false } })}
-          mobileDrawerOpen={false}
-        />
-      </MemoryRouter>,
-    );
-
-    const trigger = screen.getByRole('button', { name: 'System' });
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    const unavailable = await screen.findByRole('menuitem', { name: /Operations/ });
-    await waitFor(() => expect(document.activeElement).toBe(unavailable));
-    expect(unavailable.getAttribute('aria-disabled')).toBe('true');
+    expect((await screen.findByRole('alert')).textContent).toContain('Dashboard build mismatch');
+    expect(screen.getByRole('link', { name: 'Schedules' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeTruthy();
   });
 
   it('MM-1192 traps mobile navigation focus, locks scrolling, and restores focus on Escape', async () => {
@@ -694,7 +422,7 @@ describe('Dashboard shared entry', () => {
     fireEvent.click(trigger);
 
     const workflowsLink = screen.getByRole('link', { name: 'Workflows' });
-    const settingsLink = screen.getByRole('link', { name: 'Operations' });
+    const settingsLink = screen.getByRole('link', { name: 'Run files' });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByRole('button', { name: 'Close navigation menu' })).toBeTruthy();
     expect(document.body.style.overflow).toBe('hidden');
@@ -798,7 +526,7 @@ describe('Dashboard shared entry', () => {
 
     expect(await screen.findByText('Workflow list route loaded', {}, { timeout: 10000 })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Workflows' }).getAttribute('href')).toBe('/workflows');
-    expect(document.querySelectorAll('.route-nav-icon')).toHaveLength(3);
+    expect(document.querySelectorAll('.route-nav-icon')).toHaveLength(5);
     expect(screen.getByText('vtest-build')).toBeTruthy();
     expect(screen.queryByLabelText('Operational metrics')).toBeNull();
     await waitFor(() => {
@@ -952,8 +680,8 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' }, { timeout: 10000 })).toBeTruthy();
-    expect(screen.getByRole('radiogroup', { name: 'Recurring list display' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' }, { timeout: 10000 })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Schedules list display' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'Full table' }).getAttribute('aria-checked')).toBe('true');
 
     fireEvent.click(screen.getByRole('radio', { name: 'Sidebar list' }));
@@ -962,7 +690,7 @@ describe('Dashboard shared entry', () => {
       expect(window.location.pathname).toBe('/schedules/schedule-one');
     });
     expect(await screen.findByRole('heading', { name: 'Daily recurring scan' })).toBeTruthy();
-    expect(screen.getByRole('complementary', { name: 'Recurring schedule navigation' })).toBeTruthy();
+    expect(screen.getByRole('complementary', { name: 'Schedule navigation' })).toBeTruthy();
     expect(screen.getByRole('link', { name: /Daily recurring scan/ }).getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('radio', { name: 'Sidebar list' }).getAttribute('aria-checked')).toBe('true');
   });
@@ -1021,13 +749,13 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     await waitFor(() => {
       expect(window.location.search).toContain('limit=50');
     });
-    const heading = screen.getByRole('heading', { name: 'Recurring Schedules' });
+    const heading = screen.getByRole('heading', { name: 'Schedules' });
     // The URL write is router-owned and must not remount the page.
-    expect(screen.getByRole('heading', { name: 'Recurring Schedules' })).toBe(heading);
+    expect(screen.getByRole('heading', { name: 'Schedules' })).toBe(heading);
 
     fireEvent.click(screen.getByRole('radio', { name: 'Sidebar list' }));
 
@@ -1077,7 +805,7 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules?schedule=nightly');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'Sidebar list' }));
     expect((await screen.findAllByText('Opening first recurring schedule...')).length).toBeGreaterThan(0);
     await waitFor(() => {
@@ -1115,18 +843,17 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules?schedule=nightly');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Schedule filter: nightly' }).length).toBeGreaterThan(0);
-    const heading = screen.getByRole('heading', { name: 'Recurring Schedules' });
+    const heading = screen.getByRole('heading', { name: 'Schedules' });
 
     // On a System route the menu trigger is labelled with the active destination.
-    fireEvent.click(screen.getByRole('button', { name: 'Recurring' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Recurring' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Schedules' }));
 
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Schedule filter: nightly' })).toBeNull();
     });
-    expect(screen.getByRole('heading', { name: 'Recurring Schedules' })).toBe(heading);
+    expect(screen.getByRole('heading', { name: 'Schedules' })).toBe(heading);
     await waitFor(() => {
       expect(window.location.search).not.toContain('schedule=nightly');
     });
@@ -1227,7 +954,7 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     const cardList = await screen.findByRole('list', { name: 'Recurring schedule cards' });
     expect(cardList.textContent).toContain('Daily recurring scan');
     expect(cardList.textContent).toContain('Needs attention');
@@ -1299,7 +1026,7 @@ describe('Dashboard shared entry', () => {
 
     expect(await screen.findByText('Recurring schedule not found.')).toBeTruthy();
     navigateTo('/schedules');
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     expect(await screen.findByRole('link', { name: /Daily recurring scan/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Sidebar list' }));
@@ -1346,7 +1073,7 @@ describe('Dashboard shared entry', () => {
     const group = screen.getByRole('radiogroup', { name: 'Skills list display' });
     expect(screen.getAllByRole('radiogroup')).toHaveLength(1);
     expect(screen.queryByRole('radiogroup', { name: 'Workflow list display' })).toBeNull();
-    expect(screen.queryByRole('radiogroup', { name: 'Recurring list display' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Schedules list display' })).toBeNull();
     expect(within(group).getByRole('radio', { name: 'Full table' }).getAttribute('aria-checked')).toBe('true');
 
     fireEvent.click(within(group).getByRole('radio', { name: 'Sidebar list' }));
@@ -1376,7 +1103,7 @@ describe('Dashboard shared entry', () => {
     expect(createButton.classList.contains('skills-create-nav-button')).toBe(true);
 
     // It lives in the masthead route-nav, immediately after the System dropdown.
-    const systemMenu = document.querySelector<HTMLElement>('.dashboard-system-menu')!;
+    const systemMenu = document.querySelector<HTMLElement>('.settings-gear')!;
     expect(systemMenu).toBeTruthy();
     expect(createButton.closest('.route-nav')).toBe(systemMenu.closest('.route-nav'));
     expect(
@@ -1569,12 +1296,12 @@ describe('Dashboard shared entry', () => {
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
     expect(await screen.findByRole('heading', { name: 'Daily recurring scan' })).toBeTruthy();
-    expect(screen.getByRole('complementary', { name: 'Recurring schedule navigation' })).toBeTruthy();
+    expect(screen.getByRole('complementary', { name: 'Schedule navigation' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: 'No list' }));
     expect(window.location.pathname).toBe('/schedules/schedule-one');
     await waitFor(() => {
-      expect(screen.queryByRole('complementary', { name: 'Recurring schedule navigation' })).toBeNull();
+      expect(screen.queryByRole('complementary', { name: 'Schedule navigation' })).toBeNull();
     });
     expect(screen.getByRole('radio', { name: 'No list' }).getAttribute('aria-checked')).toBe('true');
 
@@ -1582,7 +1309,7 @@ describe('Dashboard shared entry', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/schedules');
     });
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'Full table' }).getAttribute('aria-checked')).toBe('true');
   });
 
@@ -1639,7 +1366,7 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
     const tableRadio = screen.getByRole('radio', { name: 'Full table' });
     tableRadio.focus();
     fireEvent.keyDown(tableRadio, { key: 'ArrowLeft' });
@@ -1741,7 +1468,7 @@ describe('Dashboard shared entry', () => {
     expect(await screen.findByRole('heading', { name: 'Daily recurring scan' })).toBeTruthy();
     // A persisted `hidden` is honored on a direct detail visit: the sidebar list
     // is not mounted (contrast with the sidebar-default direct-visit test above).
-    expect(screen.queryByRole('complementary', { name: 'Recurring schedule navigation' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Schedule navigation' })).toBeNull();
     expect(screen.getByRole('radio', { name: 'No list' }).getAttribute('aria-checked')).toBe('true');
   });
 
@@ -1779,7 +1506,7 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Sidebar list' }));
 
@@ -1823,7 +1550,7 @@ describe('Dashboard shared entry', () => {
     window.history.replaceState({}, '', '/schedules');
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
-    expect(await screen.findByRole('heading', { name: 'Recurring Schedules' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Sidebar list' }));
 
@@ -1911,7 +1638,7 @@ describe('Dashboard shared entry', () => {
 
     expect(await screen.findByRole('heading', { name: 'Daily recurring scan' })).toBeTruthy();
     // The persisted `hidden` is honored on load: no sidebar list is mounted.
-    expect(screen.queryByRole('complementary', { name: 'Recurring schedule navigation' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Schedule navigation' })).toBeNull();
     expect(screen.getByRole('radio', { name: 'No list' }).getAttribute('aria-checked')).toBe('true');
 
     // Resetting preferences (for example from another route in the same SPA
@@ -1924,7 +1651,7 @@ describe('Dashboard shared entry', () => {
     });
 
     expect(
-      await screen.findByRole('complementary', { name: 'Recurring schedule navigation' }),
+      await screen.findByRole('complementary', { name: 'Schedule navigation' }),
     ).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'Sidebar list' }).getAttribute('aria-checked')).toBe('true');
   });
@@ -2273,8 +2000,7 @@ describe('Dashboard shared entry', () => {
     renderWithClient(<DashboardApp payload={{ page: 'dashboard', apiBase: '/api' }} />);
 
     expect(await screen.findByText('Workflow list route loaded')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'System' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Providers & Secrets' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
 
     expect(
       await screen.findByText('Worker snapshot: /api/system/worker-pause'),
@@ -2736,8 +2462,7 @@ describe('Dashboard shared entry', () => {
     expect(await screen.findByText('Workflow list route loaded')).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'No list' }));
     expect((await screen.findByRole('status')).textContent).toContain('Opening first workflow...');
-    fireEvent.click(screen.getByRole('button', { name: 'System' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Providers & Secrets' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
     expect(await screen.findByText('Worker snapshot: /api/system/worker-pause')).toBeTruthy();
 
     const completeList = resolveList;

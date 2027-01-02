@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  DASHBOARD_DESTINATION_GROUPS,
   DASHBOARD_DESTINATIONS,
   DASHBOARD_REACT_ROUTE_PATHS,
   destinationState,
@@ -13,13 +12,13 @@ import {
   resolveAuthorizedLegacySettingsTarget,
   resolveDashboardRoute,
   visiblePrimaryDestinations,
-  visibleSystemDestinations,
+  visibleSettingsDestinations,
 } from './dashboardRoutes';
 
 describe('dashboard route resolution', () => {
   it('routes Security and retains assessment bookmark detail', () => {
     expect(resolveDashboardRoute('/security/targets')?.page).toBe('security');
-    expect(destinationForPath('/security')?.navigationGroup).toBe('operations');
+    expect(destinationForPath('/security')?.navigationGroup).toBe('primary');
     expect(legacySettingsRedirect('/settings/instance', '', '#assessment-authorizations')).toBe('/security/targets#assessment-authorizations');
     expect(legacySettingsRedirect('/settings/instance', '')).toBe('/settings/operations#advanced');
     expect(legacySettingsRedirect('/settings/instance', '?authorizationRef=ref-1&scope=user', '#assessment-authorizations')).toBe('/security/targets?authorizationRef=ref-1#assessment-authorizations');
@@ -28,9 +27,9 @@ describe('dashboard route resolution', () => {
 
   it('keeps one canonical typed inventory for every major destination', () => {
     expect(DASHBOARD_DESTINATIONS.map(({ key }) => key)).toEqual([
-      'workflows', 'create', 'recurring', 'skills',
+      'workflows', 'recurring', 'security', 'create',
+      'settings-providers-secrets', 'skills', 'settings-operations',
       'omnigent-agents', 'omnigent-policies', 'artifacts',
-      'security', 'settings-providers-secrets', 'settings-operations',
     ]);
     expect(new Set(DASHBOARD_DESTINATIONS.map(({ canonicalPath }) => canonicalPath)).size).toBe(10);
     expect(DASHBOARD_REACT_ROUTE_PATHS).toEqual(
@@ -41,16 +40,7 @@ describe('dashboard route resolution', () => {
       ])),
     );
     expect(DASHBOARD_DESTINATIONS.find(({ key }) => key === 'skills')?.displayMode).toBe('skills-list');
-    expect(DASHBOARD_DESTINATION_GROUPS).toContainEqual({
-      key: 'configuration',
-      label: 'Configuration',
-      triggerLabel: 'Settings',
-      triggerIconKey: 'settings',
-      destinationKeys: [
-        'settings-providers-secrets',
-        'settings-operations',
-      ],
-    });
+    expect(DASHBOARD_DESTINATIONS.filter(({ navigationGroup }) => navigationGroup === 'advanced').map(({ key }) => key)).toEqual(['omnigent-agents', 'omnigent-policies', 'artifacts']);
   });
 
   it('derives shown, hidden, and unavailable states from capability data', () => {
@@ -65,19 +55,18 @@ describe('dashboard route resolution', () => {
     features.omnigentPolicies = false;
     const info = { features };
     expect(visiblePrimaryDestinations(info).map(({ key }) => key)).toEqual([
-      'workflows', 'create',
+      'workflows', 'recurring', 'security', 'create',
     ]);
-    expect(visibleSystemDestinations(info).map(({ key }) => key)).toEqual([
-      'recurring', 'skills', 'omnigent-agents', 'artifacts', 'security',
-      'settings-providers-secrets', 'settings-operations',
+    expect(visibleSettingsDestinations(info).map(({ key }) => key)).toEqual([
+      'settings-providers-secrets', 'skills', 'settings-operations', 'omnigent-agents', 'artifacts',
     ]);
   });
 
   it('keeps baseline primary navigation visible while UI capabilities are unavailable', () => {
     expect(visiblePrimaryDestinations(null).map(({ key }) => key)).toEqual([
-      'workflows', 'create',
+      'workflows', 'recurring', 'security', 'create',
     ]);
-    expect(visibleSystemDestinations(null)).toEqual([]);
+    expect(visibleSettingsDestinations(null).map(({ key }) => key)).toEqual(['settings-providers-secrets', 'skills', 'settings-operations', 'omnigent-agents', 'omnigent-policies', 'artifacts']);
   });
 
   it.each([
@@ -89,10 +78,10 @@ describe('dashboard route resolution', () => {
     ['/schedules/nightly%3Abuild', 'recurring'],
     ['/skills', 'skills'],
     ['/skills/speckit-orchestrate', 'skills'],
-  ])('resolves %s to the active System destination', (path, key) => {
+  ])('resolves %s to the owning destination', (path, key) => {
     const destination = destinationForPath(path);
     expect(destination?.key).toBe(key);
-    expect(destination?.navigationGroup).not.toBe('primary');
+    expect(destination?.navigationGroup === 'primary').toBe(path.startsWith('/schedules'));
   });
 
   it('detects backend destination inventory drift in keys, paths and capabilities', () => {
@@ -116,17 +105,17 @@ describe('dashboard route resolution', () => {
     )))).toBe(false);
   });
 
-  it('ignores presentation-only differences from the server registry', () => {
+  it('detects label, group and order drift from the server registry', () => {
     const serverInventory = DASHBOARD_DESTINATIONS.map(({ page: _page, dataWidePanel: _wide, ...item }) => ({ ...item }));
     const reworded = serverInventory.map((item) => ({
       ...item,
       label: `${item.label} (renamed)`,
       iconKey: 'settings' as const,
-      navigationGroup: 'operations' as const,
+      navigationGroup: 'advanced' as const,
       pageClassification: 'utility' as const,
     }));
-    expect(matchesDashboardDestinationRegistry(reworded)).toBe(true);
-    expect(matchesDashboardDestinationRegistry([...serverInventory].reverse())).toBe(true);
+    expect(matchesDashboardDestinationRegistry(reworded)).toBe(false);
+    expect(matchesDashboardDestinationRegistry([...serverInventory].reverse())).toBe(false);
   });
 
   it('resolves every registry path from the destination registry itself', () => {
@@ -304,8 +293,7 @@ describe('dashboard route resolution', () => {
     expect(security.canonicalPath).toBe('/security');
     expect(ops.canonicalPath).toBe('/settings/operations');
     for (const dest of [providers, ops]) {
-      expect(dest.menuGroupKey).toBe('configuration');
-      expect(dest.navigationGroup).toBe('system');
+      expect(dest.navigationGroup).toBe('settings');
     }
   });
 

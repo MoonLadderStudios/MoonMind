@@ -687,10 +687,8 @@ h1 {
   transition: background 130ms ease, color 130ms ease;
 }
 
-/* Workflows and Create share the liquid-glass highlight-edge treatment with
- * the System trigger. Scoped to `.route-nav-primary` so the System popover
- * menu items — which also match `.route-nav a` — keep their flat menu-row
- * look. The shadows are non-layout-affecting and the hover scale is a
+/* Top bar links share the liquid-glass highlight-edge treatment.
+ * Scoped to `.route-nav-primary` so mobile Settings links stay flat. The shadows are non-layout-affecting and the hover scale is a
  * transform, so the link box height, and thus the active underline on the
  * masthead edge, is unchanged. :focus-visible / .active rules have higher
  * specificity and still win. */
@@ -699,8 +697,7 @@ h1 {
   transition: var(--mm-control-transition), color 130ms ease;
 }
 
-/* Hovered nav buttons brighten and swap the purple under-glow
- * for light blue — matching the System trigger's hover feel. */
+/* Hovered nav links brighten and swap the purple under-glow for light blue. */
 @media (hover: hover){
 .route-nav-primary a:hover:where(:not(:disabled, [aria-disabled="true"])) {
   box-shadow: var(--mm-shadow-highlight-edge-hover);
@@ -716,7 +713,6 @@ h1 {
  * uses ::after because its ::before is the sliding selection thumb. The ring
  * scales with the hover transform and never intercepts pointer events. */
 .route-nav-primary a::before,
-.dashboard-system-trigger::before,
 .workflow-list-display-control::after {
   content: "";
   position: absolute;
@@ -777,159 +773,61 @@ h1 {
   outline: none;
 }
 
-.dashboard-system-menu {
-  position: relative;
+/* Shared Settings links; desktop rail and the single phone drawer. */
+.settings-navigation {
   display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.75rem;
 }
-
-.dashboard-system-trigger {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  padding: 0.48rem 0.82rem;
-  border: 0;
-  border-radius: 0.5rem;
-  /* Liquid-glass highlight-edge button: transparent fill with the shared
-   * asymmetric edge shadows. Non-layout-affecting, so the box size — and
-   * therefore the active underline position on the masthead's bottom edge —
-   * is unchanged. */
-  background: transparent;
-  box-shadow: var(--mm-shadow-highlight-edge);
-  color: rgb(var(--mm-ink) / 0.82);
-  font: inherit;
-  font-size: 0.9rem;
-  cursor: pointer;
+.settings-navigation--desktop {
+  align-self: stretch;
+  position: sticky;
+  top: 0;
+  max-height: var(--mm-collection-workspace-block-size);
+  min-height: var(--mm-collection-workspace-block-size);
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--workflow-list-divider-color);
 }
-
-/* The System popover keeps a lit surface while open; keyboard focus uses the shared outline. */
-@media (hover: hover){
-.dashboard-system-trigger:hover:where(:not(:disabled, [aria-disabled="true"])) {
-  background: rgb(var(--mm-ink) / 0.06);
-  color: rgb(var(--mm-ink));
-  box-shadow: var(--mm-shadow-highlight-edge-hover);
-}
-}
-.dashboard-system-trigger[aria-expanded="true"] {
-  background: rgb(var(--mm-ink) / 0.06);
-  color: rgb(var(--mm-ink));
-  box-shadow: var(--mm-shadow-highlight-edge-hover);
-}
-
-/* Keep hover-only motion and brightening out of the persistent open state. */
-@media (hover: hover){
-.dashboard-system-trigger:hover:where(:not(:disabled, [aria-disabled="true"])) {
-  transform: scale(var(--mm-control-hover-scale));
-  filter: brightness(1.08) saturate(1.04);
-}
-}
-
-.dashboard-system-trigger.active {
-  color: rgb(var(--mm-ink));
-  text-shadow: 0.5px 0 0 currentColor;
-}
-
-.dashboard-system-trigger.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: calc(-1 * var(--masthead-padding-block-end));
-  height: 3px;
-  background: rgb(var(--mm-accent));
-}
-
-.dashboard-system-trigger:focus-visible,
-.dashboard-system-popover a:focus-visible {
-  outline: none;
-}
-
-.dashboard-system-popover {
-  position: absolute;
-  top: calc(100% + 0.65rem);
-  right: 0;
-  z-index: 60;
-  width: 18rem;
-  padding: 0.55rem;
-  border: 1px solid rgb(var(--mm-border) / 0.8);
-  border-radius: 0.8rem;
-  background: rgb(var(--mm-panel));
-  box-shadow: var(--mm-elevation-panel);
-}
-
-.dashboard-system-menu-section + .dashboard-system-menu-section:has(.dashboard-system-menu-label) {
-  margin-top: 0.45rem;
-  padding-top: 0.45rem;
-  border-top: 1px solid rgb(var(--mm-border) / 0.55);
-}
-
-.dashboard-system-menu-label,
-.dashboard-system-inline-heading {
-  padding: 0.35rem 0.75rem 0.2rem;
+.settings-navigation-heading {
+  padding: 0.6rem 0.75rem 0.25rem;
   color: rgb(var(--mm-muted));
-  font-size: 0.7rem;
+  font-size: 0.85rem;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.dashboard-system-menu-note {
-  max-width: 16rem;
   margin: 0;
-  padding: 0.35rem 0.75rem;
+}
+.settings-navigation a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.4rem;
+  color: rgb(var(--mm-ink));
+  text-decoration: none;
+}
+.settings-navigation a[aria-current="page"] {
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 rgb(var(--mm-accent));
+  background: rgb(var(--mm-accent) / 0.12);
+}
+.settings-navigation a:focus-visible {
+  outline: 2px solid rgb(var(--mm-accent));
+  outline-offset: -2px;
+}
+.settings-navigation p[role="note"] {
   color: rgb(var(--mm-muted));
   font-size: 0.8rem;
+  padding: 0 0.75rem;
 }
+.settings-navigation--mobile { display: none; }
 
-.dashboard-system-popover a {
+.skills-detail-breadcrumb {
   display: flex;
-  width: 100%;
-}
-
-.route-nav .dashboard-system-destination-unavailable {
-  position: relative;
-  display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.42rem;
-  padding: 0.48rem 0.82rem;
-  color: rgb(var(--mm-muted) / 0.78);
-  font-size: 0.9rem;
-  cursor: not-allowed;
-  user-select: none;
+  gap: 0.35rem;
 }
-
-.dashboard-system-popover .dashboard-system-destination-unavailable {
-  width: 100%;
-}
-
-/* The System trigger keeps its purple underline when a System destination is
- * active, but the selected row inside the open popover must not repeat that
- * underline. Suppress the masthead underline on every popover row (it also
- * matches `.route-nav a`) and mark the open selection the way the collection
- * sidebar does instead: a left accent bar plus a faint accent fill. */
-.dashboard-system-popover a::after,
-.dashboard-system-popover a.active::after {
-  content: none;
-}
-
-.dashboard-system-popover a.active {
-  color: rgb(var(--mm-ink));
-  background: rgb(var(--mm-accent) / 0.12);
-  box-shadow: inset 3px 0 0 rgb(var(--mm-accent));
-}
-
-/* The active-row rule above shares specificity with the earlier
- * `.dashboard-system-popover a:focus-visible` rule, so on the currently active
- * destination it would otherwise clobber the focus ring and leave keyboard
- * users without a distinct focus indicator. Combine both here so the focused
- * active row keeps its selected-row accent and regains the focus ring. */
-.dashboard-system-popover a.active:focus-visible {
-  box-shadow: inset 3px 0 0 rgb(var(--mm-accent));
-}
-
-.dashboard-system-inline {
-  display: none;
-}
+.skills-detail-breadcrumb a { color: rgb(var(--mm-accent)); }
 
 .panel {
   margin-top: 0;
@@ -7561,19 +7459,13 @@ textarea {
     display: flex;
   }
 
-  .dashboard-system-menu {
-    display: none;
-  }
-
-  .dashboard-system-inline {
-    display: block;
+  .settings-navigation--desktop { display: none; }
+  .collection-workspace.settings-workspace { display: block; }
+  .settings-navigation--mobile {
+    display: flex;
     margin-top: 0.35rem;
-    padding-top: 0.35rem;
+    padding: 0.35rem 0 0;
     border-top: 1px solid var(--mm-mobile-nav-border);
-  }
-
-  .dashboard-system-inline .dashboard-system-menu-label {
-    padding-left: 1rem;
   }
 
   .route-nav a {
@@ -7595,14 +7487,6 @@ textarea {
     transform: none;
   }
 
-  .route-nav .dashboard-system-destination-unavailable {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    min-height: 3.25rem;
-    padding: 0 1rem;
-    color: rgb(var(--mm-muted) / 0.78);
-  }
 
   /* The collapsed nav renders flat menu rows: drop the desktop liquid-glass
    * gradient ring along with the shadows it accompanies. */
@@ -7684,9 +7568,7 @@ td {
     transform: none !important;
   }
 
-  .route-nav-primary a,
-.dashboard-system-trigger,
-.dashboard-system-popover {
+  .route-nav-primary a {
     animation: none !important;
     transition: none !important;
     transform: none !important;

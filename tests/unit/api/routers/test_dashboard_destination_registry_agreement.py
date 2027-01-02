@@ -4,10 +4,7 @@ MoonLadderStudios/MoonMind#3822 (parent MoonLadderStudios/MoonMind#3815).
 
 The dashboard resolves destination metadata from the server at runtime and
 falls back to the checked-in client registry, so the two must declare the same
-destinations, in the same order, with the same Configuration group membership.
-``matchesDashboardDestinationRegistry`` only raises a version-skew alert in the
-browser, and only for keys, paths and capability keys; this test fails the
-build when any field on either side drifts.
+destinations, in the same order, with the same navigation groups. The browser raises a version-skew alert at runtime; this test fails the build when any registry field drifts.
 """
 
 from __future__ import annotations
@@ -25,9 +22,6 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 DASHBOARD_ROUTES_TS = REPO_ROOT / "frontend" / "src" / "lib" / "dashboardRoutes.ts"
 
 _ARRAY_START = "export const DASHBOARD_DESTINATIONS: readonly DashboardDestination[] = ["
-_GROUPS_START = (
-    "export const DASHBOARD_DESTINATION_GROUPS: readonly DashboardDestinationGroup[] = ["
-)
 
 
 def _array_body(source: str, start_marker: str) -> str:
@@ -107,7 +101,6 @@ def frontend_destinations(dashboard_routes_source: str) -> list[dict[str, Any]]:
                 "capabilityKey": _scalar(literal, "capabilityKey"),
                 "endpointKey": _scalar(literal, "endpointKey"),
                 "displayMode": _scalar(literal, "displayMode"),
-                "menuGroupKey": _scalar(literal, "menuGroupKey"),
             }
         )
     return parsed
@@ -137,11 +130,6 @@ def test_frontend_and_server_destination_registries_agree_exactly(
                 if item["displayMode"] is not None
                 else {}
             ),
-            **(
-                {"menuGroupKey": item["menuGroupKey"]}
-                if item["menuGroupKey"] is not None
-                else {}
-            ),
         }
         for item in frontend_destinations
     ]
@@ -149,39 +137,14 @@ def test_frontend_and_server_destination_registries_agree_exactly(
     assert json.dumps(server, indent=2) == json.dumps(expected, indent=2)
 
 
-def test_configuration_group_membership_excludes_standalone_security(
-    dashboard_routes_source: str,
-) -> None:
-    group_literals = _object_literals(
-        _array_body(dashboard_routes_source, _GROUPS_START)
-    )
-    assert len(group_literals) == 1, "Settings exposes exactly one Configuration group"
-    group = group_literals[0]
-    assert _scalar(group, "key") == "configuration"
-    assert _scalar(group, "label") == "Configuration"
-    assert _scalar(group, "triggerLabel") == "Settings"
-    assert _scalar(group, "triggerIconKey") == "settings"
-    assert _string_list(group, "destinationKeys") == [
-        "settings-providers-secrets",
-        "settings-operations",
-    ]
-
-    server_configuration = [
-        destination.key
-        for destination in DASHBOARD_DESTINATIONS
-        if destination.menu_group_key == "configuration"
-    ]
-    assert server_configuration == [
-        "settings-providers-secrets",
-        "settings-operations",
-    ]
-    security = next(item for item in DASHBOARD_DESTINATIONS if item.key == "security")
-    assert security.navigation_group == "operations"
-    assert security.menu_group_key is None
-    assert security.capability_key == "settingsInstance"
-    for destination in DASHBOARD_DESTINATIONS:
-        if destination.menu_group_key != "configuration":
-            continue
-        # Each Configuration child owns its own canonical /settings pathname.
-        assert destination.canonical_path.startswith("/settings/")
-        assert destination.path_patterns == (destination.canonical_path,)
+def test_ordered_navigation_groups() -> None:
+    by_group = {
+        group: [destination.key for destination in DASHBOARD_DESTINATIONS if destination.navigation_group == group]
+        for group in ("primary", "settings", "advanced")
+    }
+    assert by_group == {
+        "primary": ["workflows", "recurring", "security", "create"],
+        "settings": ["settings-providers-secrets", "skills", "settings-operations"],
+        "advanced": ["omnigent-agents", "omnigent-policies", "artifacts"],
+    }
+    assert next(item for item in DASHBOARD_DESTINATIONS if item.key == "security").capability_key == "settingsInstance"

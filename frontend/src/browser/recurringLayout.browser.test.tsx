@@ -141,14 +141,14 @@ describe('Recurring layout and navigation', () => {
     expect(screen.getByRole('link', { name: 'Create recurring schedule' }).getAttribute('href')).toBe('/workflows/new?scheduleMode=recurring');
     await userEvent.click(page.getByRole('link', { name: /Nightly repository sweep/ }));
     await screen.findByRole('heading', { name: 'Nightly repository sweep' });
-    const sidebar = screen.getByRole('complementary', { name: 'Recurring schedule navigation' });
+    const sidebar = screen.getByRole('complementary', { name: 'Schedule navigation' });
     expect(within(sidebar).queryByRole('searchbox')).toBeNull();
     expect(within(sidebar).getByRole('img', { name: 'Active' })).toBeTruthy();
     expect(within(sidebar).getByRole('img', { name: 'Paused' })).toBeTruthy();
     expect(sidebar.textContent).not.toContain('next');
     const create = within(sidebar).getByRole('link', { name: 'Create recurring schedule' });
     expect(create.getBoundingClientRect().right).toBeLessThanOrEqual(sidebar.getBoundingClientRect().right);
-    const label = within(sidebar).getByText('Recurring');
+    const label = within(sidebar).getByText('Schedules');
     expect(create.getBoundingClientRect().left).toBeGreaterThan(label.getBoundingClientRect().right);
     expect(Math.abs(create.getBoundingClientRect().top - label.getBoundingClientRect().top)).toBeLessThan(15);
     expect(screen.getByText('Schedule', { selector: '.schedules-detail-context' })).toBeTruthy();
@@ -157,18 +157,39 @@ describe('Recurring layout and navigation', () => {
     await screen.findByRole('heading', { name: 'Weekly dependency audit' });
     expect(screen.getByRole('button', { name: 'Resume schedule' })).toBeTruthy();
     await userEvent.click(page.getByRole('radio', { name: 'No list', exact: true }));
-    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Recurring schedule navigation' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Schedule navigation' })).toBeNull());
     expect(screen.getByRole('heading', { name: 'Weekly dependency audit' })).toBeTruthy();
     await userEvent.click(page.getByRole('radio', { name: 'Full table', exact: true }));
     await screen.findByRole('table', { name: 'Recurring schedules' });
     expect(window.location.pathname).toBe('/schedules');
-    const system = screen.getByRole('button', { name: /^(Recurring|System)$/ });
-    if (system) await userEvent.click(system);
-    expect(screen.queryByRole('menuitem', { name: 'Remediation' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Remediation' })).toBeNull();
-    await userEvent.click(page.getByRole(system ? 'menuitem' : 'link', { name: 'Skills', exact: true }));
+    await userEvent.click(page.getByRole('link', { name: 'Settings', exact: true }));
+    await userEvent.click(page.getByRole('link', { name: 'Skills', exact: true }));
     await screen.findByText('Review code');
     expect(window.location.pathname).toBe('/skills');
+    const settingsRail = screen.getByRole('navigation', { name: 'Settings navigation' });
+    expect(within(settingsRail).getByRole('link', { name: 'Skills' }).getAttribute('aria-current')).toBe('page');
+    expect(document.querySelectorAll('.collection-sidebar')).toHaveLength(1);
+    await userEvent.click(page.getByText('Review code', { exact: true }));
+    await screen.findByRole('heading', { name: 'Review code', level: 1 });
+    expect(screen.queryByRole('navigation', { name: 'Settings navigation' })).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Breadcrumb' }).textContent).toContain('Settings / Skills / Review code');
+    expect(document.querySelectorAll('.collection-sidebar')).toHaveLength(1);
+  });
+
+  it('shows the setup destinations only once in the phone drawer', async () => {
+    await page.viewport(390, 844);
+    mount();
+    await screen.findByRole('link', { name: /Nightly repository sweep/ });
+    await userEvent.click(page.getByRole('button', { name: 'Toggle navigation menu' }));
+    expect(screen.getAllByRole('link', { name: 'Skills', exact: true })).toHaveLength(1);
+    await userEvent.click(page.getByRole('link', { name: 'Skills', exact: true }));
+    await screen.findByText('Review code');
+    expect(screen.queryByRole('navigation', { name: 'Settings navigation' })).toBeNull();
+    await userEvent.click(page.getByRole('button', { name: 'Toggle navigation menu' }));
+    expect(screen.getAllByRole('navigation', { name: 'Settings navigation' })).toHaveLength(1);
+    expect(screen.getAllByRole('link', { name: 'Skills', exact: true })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Skills', exact: true }).getAttribute('aria-current')).toBe('page');
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   });
 
   it('filters an initially unfiltered mobile card list without a desktop toolbar', async () => {
@@ -192,7 +213,7 @@ describe('Recurring layout and navigation', () => {
     await screen.findByRole('link', { name: /Nightly repository sweep/ });
     await userEvent.click(page.getByRole('link', { name: /Nightly repository sweep/ }));
     await screen.findByRole('heading', { name: 'Nightly repository sweep' });
-    expect(screen.queryByRole('complementary', { name: 'Recurring schedule navigation' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Schedule navigation' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Edit schedule' })).toBeTruthy();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
     await page.screenshot({ path: '../../../artifacts/browser-layout/recurring-mobile-detail.png' });

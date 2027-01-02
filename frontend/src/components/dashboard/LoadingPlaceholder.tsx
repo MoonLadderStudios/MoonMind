@@ -33,7 +33,7 @@ const surfaceLabels: Record<LoadingPlaceholderSurface, string> = {
   'workflow-list': 'Workflow list',
   'workflow-detail': 'Workflow detail',
   settings: 'Settings',
-  schedules: 'Recurring',
+  schedules: 'Schedules',
   skills: 'Skills',
   'workflow-start': 'Workflow start',
 };
