@@ -7432,6 +7432,8 @@ export interface components {
             progress?: components["schemas"]["ExecutionProgressModel"] | null;
             /** Scheduledfor */
             scheduledFor?: string | null;
+            /** Cancancel */
+            canCancel?: boolean | null;
             /**
              * Createdat
              * Format: date-time
@@ -17097,6 +17099,7 @@ export interface operations {
                 pageSize?: number;
                 nextPageToken?: string | null;
                 source?: string | null;
+                excludeScheduleRuns?: boolean;
             };
             header?: never;
             path?: never;

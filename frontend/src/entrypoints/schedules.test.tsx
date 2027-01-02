@@ -7,6 +7,10 @@ import { renderWithClient } from "../utils/test-utils";
 import { SchedulesPage } from "./schedules";
 import { navigateTo } from "../lib/navigation";
 
+// Recurring-only tests use single-endpoint fetch fixtures. The actual combined page
+// and independent one-time query are covered by schedules-one-time-runs.test.tsx.
+vi.mock("../components/workflows/OneTimeRuns", () => ({ OneTimeRuns: () => null }));
+
 vi.mock("../lib/navigation", () => ({
   navigateTo: vi.fn(),
 }));

@@ -25671,3 +25671,47 @@ def test_fanout_preserves_parent_processing_even_with_explicit_recipient(
         assert response.status_code == 201, response.text
         parameters = service.create_execution.await_args.kwargs["initial_parameters"]
         assert parameters["assessmentProject"] == parent.parameters["assessmentProject"]
+
+
+def test_list_executions_one_time_origin_filter_and_cancel_capability(monkeypatch):
+    from api_service.api.routers import executions
+
+    row = _visibility_row(
+        "mm:one-time", status=WorkflowExecutionStatus.RUNNING, mm_state="scheduled",
+        start_time=datetime(2026, 4, 4, 18, 0, tzinfo=UTC),
+        memo={"waiting_reason": "operator_paused", "paused": True, "attention_required": True},
+    )
+    row.search_attributes["mm_scheduled_for"] = "2026-04-05T18:00:00Z"
+    recurring = _visibility_row(
+        "mm:recurring-run-now", status=WorkflowExecutionStatus.RUNNING,
+        mm_state="scheduled", start_time=datetime(2026, 4, 4, 18, 0, tzinfo=UTC),
+    )
+    recurring.search_attributes["TemporalScheduledById"] = "daily-sweep"
+    client = _dashboard_list_temporal_client([row, recurring], next_page_token=b"next")
+    app, _, _ = _dashboard_list_app(client)
+    allowed = AsyncMock(return_value=True)
+    monkeypatch.setattr(executions, "may_access_run", allowed)
+    with TestClient(app) as http:
+        default = http.get("/api/executions", params={"stateIn":"scheduled"})
+        assert default.status_code == 200
+        assert "TemporalScheduledById" not in client.list_workflows.call_args.kwargs["query"]
+        assert "canCancel" not in default.json()["items"][0]
+        result = http.get("/api/executions", params={
+            "stateIn":"scheduled", "excludeScheduleRuns":"true",
+        })
+        assert result.status_code == 200, result.text
+        query = client.list_workflows.call_args.kwargs["query"]
+        assert "TemporalScheduledById IS NULL" in query
+        assert 'mm_state="scheduled"' in query and 'ExecutionStatus="Running"' in query
+        assert "ORDER BY" not in query
+        body = result.json()
+        assert body["nextPageToken"]
+        assert [item["workflowId"] for item in body["items"]] == ["mm:one-time"]
+        item = body["items"][0]
+        assert item["waitingReason"] == "operator_paused"
+        assert item["canCancel"] is True
+        allowed.return_value = False
+        denied = http.get("/api/executions", params={
+            "stateIn":"scheduled", "excludeScheduleRuns":"true",
+        })
+        assert denied.json()["items"][0]["canCancel"] is False
