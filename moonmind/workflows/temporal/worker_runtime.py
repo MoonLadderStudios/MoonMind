@@ -3321,9 +3321,7 @@ async def _build_runtime_activities(topology) -> tuple[AsyncExitStack, list[obje
             )
 
             container_backend_settings = resolve_container_backend_settings()
-            _container_job_store = os.environ.get(
-                "MOONMIND_AGENT_RUNTIME_STORE", "/work/agent_jobs"
-            )
+            _container_job_store = os.environ.get("MOONMIND_AGENT_RUNTIME_STORE") or "/work/agent_jobs"
             container_job_backend = DockerContainerJobBackend(
                 workspace_root=_container_job_store,
                 settings=container_backend_settings,

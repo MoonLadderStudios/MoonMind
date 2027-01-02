@@ -2099,3 +2099,92 @@ async def test_batch_pr_resolver_preset_route_reaches_host_execution(
     assert "pool" not in command.lower()
     assert daemon.info_count() == 0, "Plan A performs no machine-budget probe"
 
+
+
+async def test_real_versioned_cache_reuses_data_across_independent_workspaces(tmp_path):
+    """Docker-backed managed-job source/receipt qualification, not live deployment."""
+    if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CI") == "true":
+        assert shutil.which("docker"), "required cache qualification needs Docker CLI"
+        code, out, err = await _real_docker_run(("info", "--format", "{{.ServerVersion}}"))
+        assert code == 0 and out.strip(), f"required cache qualification needs reachable Docker: {err[:200]}"
+    _require_real_docker_image()
+    scope = f"moonmind-test-cache-{uuid.uuid4().hex}"
+    receipts = {}
+    volumes = set()
+
+    async def publish(request, name, payload):
+        receipts[(request.job_id,name)] = payload
+        return "art:cache-fixture"
+
+    async def execute(version):
+        workspace = tmp_path / uuid.uuid4().hex
+        workspace.mkdir()
+        # Generic deterministic 1 MiB derived object, measured by the workload.
+        # A cache hit validates its checksum without regenerating the bytes.
+        script = """set -eu
+        key=$(printf '%s' build-input | sha256sum | cut -d' ' -f1)
+        if [ -f /cache/$key ] && [ -f /cache/$key.sha ] &&
+             (cd /cache; sha256sum -c "$key.sha" >/dev/null); then
+          hits=1; misses=0
+        else
+          hits=0; misses=1
+          dd if=/dev/zero of=/cache/$key bs=1024 count=1024 2>/dev/null
+          (cd /cache; sha256sum "$key" > "$key.sha")
+        fi
+        bytes=$(($(du -k /cache/$key | cut -f1) * 1024))
+        printf '{"hits":%s,"misses":%s,"allocatedBytes":%s}' "$hits" "$misses" "$bytes" > /workspace/metrics.json
+        """
+        job_id = _job_id()
+        request = ContainerJobActivityRequest.model_validate({
+            "jobId": job_id, "ownershipToken": f"{job_id}:v1",
+            "request": {"idempotencyKey": job_id,
+                "source": {"source":"workflow", "workflowId":job_id},
+                "spec": {"image": _REAL_TEST_IMAGE,
+                    "workspaceRef": {"kind":"sandbox", "workspaceId":workspace.name},
+                    "command":["sh","-c",script],
+                    "resources":{"cpuMillis":1000,"memoryMiB":128,"pids":64},
+                    "timeoutSeconds":60,
+                    "caches":[{"cacheRef":"generic-build","target":"/cache",
+                        "compatibilityVersion":version,"metricsOutput":"metrics"}],
+                    "outputs":[{"name":"metrics","relativePath":"metrics.json"}],
+                }},
+            "resolvedWorkspaceRef":str(workspace), "resolvedImageRef":_REAL_TEST_IMAGE,
+        })
+        configured = resolve_container_backend_settings({
+            "MOONMIND_DEPLOYMENT_PROJECT_NAME":scope,
+            "MOONMIND_CONTAINER_BACKEND_CACHE_SOURCES":json.dumps([{
+                "cacheRef":"generic-build","volumeName":scope,
+                "target":"/cache","compatibilityVersion":version}]),
+        })
+        backend = DockerContainerJobBackend(workspace_root=tmp_path,settings=configured,
+            command_runner=_real_docker_run,evidence_publisher=publish)
+        cache = configured.cache_source("generic-build")
+        name, _, _ = await backend._versioned_cache_identity(cache,request)
+        volumes.add(name)
+        try:
+            created = await backend.create_container(request)
+            request.container_ref = created.container_ref
+            request.cache_observations = created.cache_observations
+            request.resolved_cache_refs = created.resolved_cache_refs
+            await backend.start_container(request)
+            code, out, err = await _real_docker_run(("wait", created.container_ref))
+            assert code == 0 and out.strip() == b"0", (out,err)
+            await backend.publish_evidence(request)
+            result = json.loads(receipts[(job_id,f"{job_id}-diagnostics.json")])
+            return result["cacheObservations"][0]
+        finally:
+            await backend.remove_container(request)
+
+    try:
+        first = await execute("v1")
+        warm = await execute("v1")
+        incompatible = await execute("v2")
+        assert first["identity"] == warm["identity"] != incompatible["identity"]
+        assert first["presence"] == "absent" and warm["presence"] == "present"
+        assert [r["workloadCounters"]["hits"] for r in (first,warm,incompatible)] == [0,1,0]
+        assert [r["workloadCounters"]["misses"] for r in (first,warm,incompatible)] == [1,0,1]
+        assert first["workloadCounters"]["allocatedBytes"] > 0
+        assert warm["workloadCounters"]["allocatedBytes"] == first["workloadCounters"]["allocatedBytes"]
+    finally:
+        for volume in volumes:
+            await _real_docker_run(("volume","rm",volume))

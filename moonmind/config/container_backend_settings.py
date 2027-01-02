@@ -73,7 +73,7 @@ PYTHON_TEST_DEFAULT_MEMORY_MIB: Final[int] = 4096
 IMAGE_SOURCES_ENV_KEY: Final[str] = "MOONMIND_CONTAINER_BACKEND_IMAGE_SOURCES"
 
 #: Deployment-declared named-volume cache sources, as a JSON array of
-#: ``{"cacheRef", "volumeName", "target", "readOnly"}`` objects.
+#: ``{"cacheRef", "volumeName", "target", "readOnly", "compatibilityVersion"}`` objects.
 CACHE_SOURCES_ENV_KEY: Final[str] = "MOONMIND_CONTAINER_BACKEND_CACHE_SOURCES"
 
 #: The complete documented schema of each declaration. A key outside these sets
@@ -83,7 +83,7 @@ _IMAGE_SOURCE_KEYS: Final[frozenset[str]] = frozenset(
     {"sourceRef", "image", "pullPolicy", "registryCredentialRef", "build"}
 )
 _CACHE_SOURCE_KEYS: Final[frozenset[str]] = frozenset(
-    {"cacheRef", "volumeName", "target", "readOnly"}
+    {"cacheRef", "volumeName", "target", "readOnly", "compatibilityVersion"}
 )
 PYTHON_TEST_FINGERPRINT_INPUTS: Final[tuple[str, ...]] = (
     ".dockerignore",
@@ -192,6 +192,7 @@ class CacheSource:
     volume_name: str
     target: str
     read_only: bool = False
+    compatibility_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +235,7 @@ class ContainerBackendSettings:
     service_connections: tuple[ServiceConnection, ...] = ()
     egress_policies: tuple[ScopedEgressPolicy, ...] = ()
     workload_profiles: tuple[WorkloadProfile, ...] = ()
+    deployment: str = "moonmind"
 
     def authorize_egress(self, request) -> ScopedEgressPolicy | None:
         if request.spec.egress_policy_ref is None:
@@ -640,6 +642,12 @@ def _declared_cache_sources(raw: object) -> tuple[CacheSource, ...]:
         if cache_ref in seen:
             raise ContainerBackendConfigError(f"{field} declares duplicate cacheRef")
         seen.add(cache_ref)
+        compatibility = item.get("compatibilityVersion")
+        if compatibility is not None and (
+            not isinstance(compatibility, str)
+            or not re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", compatibility)
+        ):
+            raise ContainerBackendConfigError(f"{field}.compatibilityVersion is invalid")
         sources.append(
             CacheSource(
                 cache_ref=cache_ref,
@@ -647,6 +655,7 @@ def _declared_cache_sources(raw: object) -> tuple[CacheSource, ...]:
                     item.get("volumeName"), field_name=f"{field}.volumeName"
                 ),
                 target=_mount_target(item.get("target"), field_name=f"{field}.target"),
+                compatibility_version=compatibility,
                 read_only=_coerce_bool(
                     item.get("readOnly"), default=False, field_name=f"{field}.readOnly"
                 ),
@@ -864,6 +873,7 @@ def resolve_container_backend_settings(
         ),
         image_sources=tuple(image_sources),
         cache_sources=cache_sources,
+        deployment=str(source.get("MOONMIND_DEPLOYMENT_PROJECT_NAME") or "moonmind").strip() or "moonmind",
         service_connections=parse_service_connections(
             _resource_declarations(
                 resources.service_connections,

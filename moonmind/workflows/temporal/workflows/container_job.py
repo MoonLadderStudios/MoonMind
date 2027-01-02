@@ -249,6 +249,7 @@ class MoonMindContainerJobWorkflow:
                     request.container_ref = created.container_ref
                     request.egress_attestation_ref = created.diagnostics_ref
                     request.resolved_cache_refs = created.resolved_cache_refs
+                    request.cache_observations = created.cache_observations
                     request.gpu_observation = created.gpu_observation
                     request.resolved_resources = created.resolved_resources
                 else:
@@ -256,6 +257,7 @@ class MoonMindContainerJobWorkflow:
                     # launch attestation ref so terminal evidence still correlates
                     # the running workload with its enforced egress policy.
                     request.egress_attestation_ref = reconciled.diagnostics_ref
+                    request.cache_observations = reconciled.cache_observations
                 if not reconciled.running:
                     await self._project(request, ContainerJobState.STARTING)
                     started = await self._activity(

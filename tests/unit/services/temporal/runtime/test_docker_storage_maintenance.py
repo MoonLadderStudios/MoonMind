@@ -570,3 +570,63 @@ def test_hold_owner_follows_the_compose_project() -> None:
         ).deployment
         == "moonmind-b"
     )
+
+@pytest.mark.asyncio
+async def test_versioned_cache_idle_removal_requires_persisted_idle_and_no_refs(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal.runtime import docker_storage_maintenance as storage
+
+    identity = "a" * 64
+    name = f"moonmind-versioned-cache-{identity[:48]}"
+    foreign = "moonmind-versioned-cache-" + "b" * 48
+    current_time = 10_000.0
+    referenced = False
+    fail_removal = False
+    removed = []
+    monkeypatch.setattr(storage.time, "time", lambda: current_time)
+
+    async def runner(command):
+        if command[:3] == ("docker", "volume", "ls"):
+            return 0, f"{name}\n{foreign}\n", ""
+        if command[:3] == ("docker", "volume", "inspect"):
+            return 0, json.dumps({
+                "Name": command[-1], "Driver": "local", "Options": {},
+                "Labels": {"moonmind.kind": "container-job-cache",
+                           "moonmind.cache_identity": identity,
+                           "moonmind.deployment": "moonmind" if command[-1] == name else "other"},
+                "CreatedAt": "2027-01-01T00:00:00Z",
+            }), ""
+        if command[:3] == ("docker", "ps", "--all"):
+            return 0, "active" if referenced else "", ""
+        if command[:3] == ("docker", "volume", "rm"):
+            assert command == ("docker", "volume", "rm", name)
+            if fail_removal:
+                return 1, "", "volume in use"
+            removed.append(name)
+        return 0, "", ""
+
+    config = DockerStorageMaintenanceConfig(data_path=tmp_path, versioned_cache_idle_hours=1)
+
+    async def sweep():
+        return await reclaim_docker_storage_under_pressure(
+            config=config, command_runner=runner, disk_usage=lambda _: _usage(79),
+        )
+
+    await sweep()
+    marker = tmp_path / ".versioned-cache-idle" / f"{name}.json"
+    assert marker.exists() and removed == []
+    current_time += 3601
+    referenced = True
+    await sweep()
+    assert removed == [] and not marker.exists()
+    referenced = False
+    await sweep()
+    assert marker.exists() and removed == []
+    current_time += 3601
+    fail_removal = True
+    result = await sweep()
+    assert removed == [] and marker.exists()
+    assert result.errors
+    fail_removal = False
+    result = await sweep()
+    assert removed == [name] and not marker.exists()
+    assert result.to_dict()["versionedCachesRemoved"] == 1

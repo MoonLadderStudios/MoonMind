@@ -56,6 +56,8 @@ from moonmind.schemas.container_job_models import (
     OUTPUT_ATTACHMENT_TARGET,
     SCRATCH_ATTACHMENT_TARGET,
     ArtifactCollectionStatus,
+    CacheObservation,
+    CacheWorkloadCounters,
     AuxiliaryOutcome,
     ContainerJobActivityRequest,
     ContainerJobActivityResult,
@@ -797,6 +799,107 @@ class DockerContainerJobBackend:
         if not names_owner(owner) or owner == OPERATOR_OWNER_ID:
             raise RuntimeError("container job requires a recorded human owner")
         return owner
+
+    async def _versioned_cache_identity(
+        self, cache: CacheSource, request: ContainerJobActivityRequest,
+    ) -> tuple[str, str, dict[str, str]]:
+        owner = await self._human_job_owner(request) if login_mode_enabled() else "operator"
+        # The operator's volume name is the explicit shared trust scope. In
+        # login mode the human owner further partitions it, even for readers.
+        identity = hashlib.sha256(json.dumps([
+            self._settings.deployment, self._backend_ref, owner, cache.volume_name, cache.compatibility_version,
+        ], separators=(",", ":")).encode()).hexdigest()
+        labels = {"moonmind.kind": "container-job-cache",
+                  "moonmind.cache_identity": identity,
+                  "moonmind.deployment": self._settings.deployment}
+        return f"moonmind-versioned-cache-{identity[:48]}", identity, labels
+
+    async def _versioned_cache_volume(
+        self, cache: CacheSource, request: ContainerJobActivityRequest, *, provision: bool,
+    ) -> tuple[str, CacheObservation]:
+        name, identity, labels = await self._versioned_cache_identity(cache, request)
+        if provision:
+            # create_container holds the same lock as idle reclamation until
+            # the daemon establishes its own container reference.
+            marker = self._workspace_root / ".versioned-cache-idle" / f"{name}.json"
+            marker.unlink(missing_ok=True)
+        inspect = ("volume", "inspect", "--format", "{{json .}}", name)
+        code, raw, stderr = await self._runner(inspect)
+        present = code == 0
+        if code:
+            if b"no such volume" not in stderr.lower() or not provision:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache volume inspection failed")
+            args = ["volume", "create"]
+            for key, value in labels.items():
+                args.extend(("--label", f"{key}={value}"))
+            code, _, _ = await self._runner((*args, name))
+            if code:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache volume provisioning failed")
+            code, raw, _ = await self._runner(inspect)
+            if code:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache volume inspection failed")
+        try:
+            actual = json.loads(raw)
+        except (ValueError, TypeError):
+            actual = None
+        if (
+            not isinstance(actual, dict)
+            or actual.get("Name") != name
+            or actual.get("Driver") != "local"
+            or actual.get("Options") not in (None, {})
+            or not isinstance(actual.get("Labels"), dict)
+            or any(actual["Labels"].get(key) != value for key, value in labels.items())
+        ):
+            raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                           "required cache volume identity could not be verified")
+        return name, CacheObservation(cacheRef=cache.cache_ref, identity=identity,
+            compatibilityVersion=cache.compatibility_version, target=cache.target,
+            readOnly=cache.read_only, presence="present" if present else "absent",
+            mountVerified=False)
+
+    async def _verify_versioned_cache_mounts(
+        self, name: str, expected: list[tuple[str, CacheObservation]],
+    ) -> tuple[CacheObservation, ...]:
+        if not expected:
+            return ()
+        try:
+            mounts = json.loads(await self._checked("inspect", "--format", "{{json .Mounts}}", name))
+            if not isinstance(mounts, list):
+                raise ValueError("not mount list")
+            for volume_name, observation in expected:
+                matches = [m for m in mounts if m.get("Destination") == observation.target]
+                if len(matches) != 1:
+                    raise ValueError("ambiguous mount")
+                mount = matches[0]
+                if (mount.get("Type") != "volume" or mount.get("Name") != volume_name
+                        or mount.get("RW") is not (not observation.read_only)):
+                    raise ValueError("mount mismatch")
+        except Exception as exc:
+            raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                           "required cache mount could not be verified") from exc
+        return tuple(o.model_copy(update={"mount_verified": True}) for _, o in expected)
+
+    async def _recover_versioned_cache_mounts(
+        self, request: ContainerJobActivityRequest, name: str,
+    ) -> tuple[CacheObservation, ...]:
+        expected = []
+        for requested in request.request.spec.caches:
+            configured = self._settings.cache_source(requested.cache_ref)
+            if requested.compatibility_version != configured.compatibility_version:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache compatibility changed")
+            if configured.compatibility_version is None:
+                continue
+            if requested.target != configured.target or requested.read_only != configured.read_only:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache mount policy changed")
+            volume, observation = await self._versioned_cache_volume(configured, request, provision=False)
+            # A restart proves the current attachment, not cold/warm at launch.
+            expected.append((volume, observation.model_copy(update={"presence": "unknown"})))
+        return await self._verify_versioned_cache_mounts(name, expected)
 
     async def _ensure_cache_volume(
         self, cache: CacheSource, *, request: ContainerJobActivityRequest,
@@ -2645,6 +2748,9 @@ class DockerContainerJobBackend:
         # state and republish the attestation evidence so the recovery path can
         # correlate the running workload with its enforced launch policy.
         running = stdout.strip() == b"true"
+        cache_observations = await self._recover_versioned_cache_mounts(request, name) if any(
+            c.compatibility_version is not None for c in request.request.spec.caches
+        ) else ()
         if running:
             try:
                 await self._check_running_assessment(request)
@@ -2666,6 +2772,7 @@ class DockerContainerJobBackend:
         return ContainerJobActivityResult(
             containerRef=name,
             running=running,
+            cacheObservations=cache_observations,
             diagnosticsRef=diagnostics_ref,
             # An owned container that exists is stronger evidence than a
             # capability report: the daemon already accepted this job's device
@@ -3253,6 +3360,16 @@ class DockerContainerJobBackend:
             raise
 
     async def create_container(self, request: ContainerJobActivityRequest):
+        if not any(c.compatibility_version is not None for c in request.request.spec.caches):
+            return await self._create_container(request)
+        lock = FilesystemCapacityAdmissionLock(self._workspace_root / ".versioned-cache-idle")
+        lease = await lock.acquire("admission", wait_seconds=30, poll_seconds=0.1)
+        try:
+            return await self._create_container(request)
+        finally:
+            await lock.release(lease)
+
+    async def _create_container(self, request: ContainerJobActivityRequest):
         async with self._assessment_guard(request) as assessment_deadline:
             pass
         spec = request.request.spec
@@ -3464,6 +3581,7 @@ class DockerContainerJobBackend:
             # already admitted the count.
             args.extend(gpu_device_request_args(resources.gpu))
         resolved_cache_refs: list[str] = []
+        versioned_caches = []
         for requested_cache in spec.caches:
             try:
                 cache = self._settings.cache_source(requested_cache.cache_ref)
@@ -3483,10 +3601,19 @@ class DockerContainerJobBackend:
                     f"container cache source {cache.cache_ref!r} requires "
                     f"{access} access"
                 )
-            volume_name = await self._ensure_cache_volume(cache, request=request)
+            if requested_cache.compatibility_version != cache.compatibility_version:
+                raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE,
+                                               "required cache compatibility does not match deployment declaration")
+            if cache.compatibility_version is not None:
+                cache_volume, observation = await self._versioned_cache_volume(cache, request, provision=True)
+                versioned_caches.append((cache_volume, observation))
+            else:
+                cache_volume = await self._ensure_cache_volume(cache, request=request)
             mount = (
-                f"type=volume,src={volume_name},dst={cache.target}"
+                f"type=volume,src={cache_volume},dst={cache.target}"
             )
+            if cache.compatibility_version is not None:
+                mount += ",volume-nocopy"
             if cache.read_only:
                 mount += ",readonly"
             args.extend(("--mount", mount))
@@ -3559,6 +3686,11 @@ class DockerContainerJobBackend:
             # Docker mount errors echo the trusted host source. Keep it out of
             # workflow history and caller-visible terminal diagnostics.
             raise RuntimeError("docker create failed for the resolved workspace")
+        try:
+            cache_observations = await self._verify_versioned_cache_mounts(name, versioned_caches)
+        except ContainerJobBackendError:
+            await self._runner(("rm", "--force", name))
+            raise
         egress_evidence_ref = None
         if scoped_evidence is not None:
             try:
@@ -3596,6 +3728,7 @@ class DockerContainerJobBackend:
                 "memory_mib": min(resources.memory_mib, self._settings.max_memory_mib),
             }),
             resolvedCacheRefs=tuple(resolved_cache_refs),
+            cacheObservations=cache_observations,
             gpuObservation=resolved_gpu,
         )
 
@@ -3965,6 +4098,8 @@ class DockerContainerJobBackend:
                     )
                 except _CapacityWait as exc:
                     return ContainerJobActivityResult(capacityWait=str(exc)[:2048])
+                if any(c.compatibility_version is not None for c in request.request.spec.caches):
+                    await self._recover_versioned_cache_mounts(request, container_name)
                 code, _, start_stderr = await self._assessment_launch_command(
                     request, ("start", container_name)
                 )
@@ -4702,6 +4837,23 @@ class DockerContainerJobBackend:
         raw = await asyncio.to_thread(
             self._build_output_entries, self._output_root(request), list(outputs)
         )
+        # The ordinary output collector already bounds and confines these
+        # reads. Only a declared, attached cache can contribute numeric
+        # counters. Workload claims never become daemon-verified hits.
+        metric_names = {c.cache_ref: c.metrics_output for c in request.request.spec.caches
+                        if c.metrics_output is not None}
+        observations = []
+        for observation in request.cache_observations:
+            name = metric_names.get(observation.cache_ref)
+            body = next((e["payload"] for e in raw if e["name"] == name), None)
+            counters = None
+            if observation.mount_verified and body is not None and len(body) <= 4096:
+                try:
+                    counters = CacheWorkloadCounters.model_validate_json(body)
+                except (ValueError, TypeError):
+                    pass
+            observations.append(observation.model_copy(update={"workload_counters": counters}))
+        request.cache_observations = tuple(observations)
         invocation = (
             *request.request.spec.entrypoint[1:],
             *request.request.spec.command,
@@ -6428,6 +6580,7 @@ class DockerContainerJobBackend:
                 else None
             ),
             "resolvedCacheRefs": list(request.resolved_cache_refs),
+            "cacheObservations": [o.model_dump(mode="json", by_alias=True) for o in request.cache_observations],
             "logsRef": logs_ref,
             "stdoutRef": stdout_ref,
             "stderrRef": stderr_ref,
