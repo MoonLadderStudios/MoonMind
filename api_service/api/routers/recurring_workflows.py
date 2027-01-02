@@ -784,7 +784,7 @@ async def list_recurring_workflows(
         page_items = await service.definitions_by_id(page_ids)
 
     try:
-        read_results = await service.last_results_for_definitions(item.id for item in page_items)
+        read_results = await service.last_results_for_definitions(page_items)
         last_results = {
             definition_id: RecurringWorkflowLastResultModel(
                 workflow_id=result.workflow_id,

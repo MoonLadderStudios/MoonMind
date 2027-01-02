@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
-from sqlalchemy import Row, Select, String, and_, case, cast, func, or_, select
+from sqlalchemy import Row, Select, String, and_, case, cast, func, or_, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -29,6 +29,8 @@ from api_service.db.models import (
     RecurringWorkflowRunTrigger,
     RecurringWorkflowScopeType,
     TemporalExecutionRecord,
+    TemporalExecutionOwnerType,
+    TemporalWorkflowType,
 )
 from api_service.services.assessment_projects import (
     apply_assessment_project_parameter_defaults,
@@ -99,6 +101,7 @@ from moonmind.workflows.temporal.schedule_errors import (
     ScheduleOperationError,
 )
 from moonmind.workflows.temporal.schedule_mapping import (
+    SCHEDULED_WORKFLOW_ID_PATTERN,
     make_schedule_id,
     make_scheduled_workflow_id_base,
 )
@@ -4124,35 +4127,94 @@ class RecurringWorkflowsService:
         return runs
 
     async def last_results_for_definitions(
-        self, definition_ids: Iterable[UUID]
+        self, definitions: Iterable[RecurringWorkflowDefinition]
     ) -> dict[UUID, ScheduleLastResult]:
         """Read at most two execution rows per schedule in one bounded lookup.
 
-        A dispatch decision is not an execution. Rank known finished and
-        in-progress executions separately so a newer skipped dispatch, a
-        pending dispatch or a running execution never displaces the last result.
+        Manual dispatch receipts and the scheduler's native Temporal occurrence
+        IDs both establish membership. Rank known finished and in-progress
+        executions separately; a dispatch decision is not an execution result.
         """
-        ids = list(dict.fromkeys(definition_ids))
+        authorized = {
+            item.id: item for item in definitions
+            if self._owner_id is None or item.owner_id == self._owner_id
+        }
+        ids = list(authorized)
         if not ids:
             return {}
         run = RecurringWorkflowRun
         execution = TemporalExecutionRecord
         definition = RecurringWorkflowDefinition
+        scope = [definition.id.in_(ids)]
+        if self._owner_id is not None:
+            scope.append(definition.owner_id == self._owner_id)
+
+        receipts = (
+            select(
+                run.definition_id,
+                run.temporal_workflow_id.label("workflow_id"),
+            )
+            .select_from(run)
+            .join(definition, run.definition_id == definition.id)
+            .where(
+                *scope,
+                run.outcome == RecurringWorkflowRunOutcome.ENQUEUED,
+                run.temporal_workflow_id.is_not(None),
+            )
+        )
+
+        # Native cron starts bypass the API dispatch receipt. The schedule
+        # action stamps both its reserved ID base and definitionId memo, with
+        # the actual launch owner (system or retained legacy user when needed).
+        # Require all three, rather than trusting arbitrary recurrence metadata.
+        native_membership = []
+        for item in authorized.values():
+            owner = _schedule_run_owner(item)
+            native_membership.append(and_(
+                definition.id == item.id,
+                execution.workflow_id.like(
+                    f"{make_scheduled_workflow_id_base(item.id)}-%"
+                ),
+                execution.memo["definitionId"].as_string() == str(item.id),
+                execution.owner_id == (str(owner) if owner is not None else "system"),
+                execution.owner_type == (
+                    TemporalExecutionOwnerType.USER if owner is not None
+                    else TemporalExecutionOwnerType.SYSTEM
+                ),
+            ))
+        non_enqueued_receipt = (
+            select(run.id)
+            .where(
+                run.definition_id == definition.id,
+                run.temporal_workflow_id == execution.workflow_id,
+                run.outcome != RecurringWorkflowRunOutcome.ENQUEUED,
+            )
+            .correlate(definition, execution)
+            .exists()
+        )
+        native = (
+            select(
+                definition.id.label("definition_id"),
+                execution.workflow_id,
+            )
+            .select_from(definition)
+            .join(execution, or_(*native_membership))
+            .where(
+                *scope,
+                execution.workflow_type == TemporalWorkflowType.USER_WORKFLOW,
+                execution.workflow_id.regexp_match(SCHEDULED_WORKFLOW_ID_PATTERN),
+                ~non_enqueued_receipt,
+            )
+        )
+        # The same occurrence may acquire a receipt later. Dedupe its identity
+        # before ranking, without comparing potentially large execution JSON.
+        members = union(receipts, native).subquery()
         terminal = execution.state.in_(TERMINAL_WORKFLOW_STATES)
         started = func.coalesce(execution.started_at, execution.created_at)
         rank_at = case((terminal, execution.closed_at), else_=started)
-        # Keep authorization tied to the recurring owner. The stored workflow
-        # ID is the dispatch receipt, rather than a user-supplied correlation.
-        conditions = [
-            run.definition_id.in_(ids),
-            run.outcome == RecurringWorkflowRunOutcome.ENQUEUED,
-            or_(~terminal, execution.closed_at.is_not(None)),
-        ]
-        if self._owner_id is not None:
-            conditions.append(definition.owner_id == self._owner_id)
         ranked = (
             select(
-                run.definition_id,
+                members.c.definition_id,
                 execution.workflow_id,
                 execution.state,
                 execution.closed_at,
@@ -4161,14 +4223,19 @@ class RecurringWorkflowsService:
                 execution.finish_summary_json,
                 terminal.label("terminal"),
                 func.row_number().over(
-                    partition_by=(run.definition_id, terminal),
-                    order_by=(rank_at.desc(), started.desc(), run.id.desc()),
+                    partition_by=(members.c.definition_id, terminal),
+                    order_by=(rank_at.desc(), started.desc(), execution.workflow_id.desc()),
                 ).label("result_rank"),
             )
-            .select_from(run)
-            .join(definition, run.definition_id == definition.id)
-            .join(execution, run.temporal_workflow_id == execution.workflow_id)
-            .where(*conditions)
+            .select_from(members)
+            .join(execution, members.c.workflow_id == execution.workflow_id)
+            .where(
+                or_(~terminal, execution.closed_at.is_not(None)),
+                # Deferred native provider readiness completes its control
+                # workflow without starting work. It is a dispatch outcome,
+                # not the most recent completed run.
+                execution.finish_summary_json["scheduleDisposition"].as_string().is_(None),
+            )
             .subquery()
         )
         # A savepoint contains a lookup failure to this optional projection;
