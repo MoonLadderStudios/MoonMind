@@ -17,6 +17,7 @@ It sits downstream of the artifact storage, execution identity, managed-runtime,
 - `docs/Observability/LiveLogs.md` — live-log and observability APIs, artifact-backed tails, and diagnostics presentation for managed runs.
 - `docs/Artifacts/ReportArtifacts.md` — report artifact classes, report bundles, report metadata, evidence separation, and report-first UI.
 - `docs/UI/WorkflowConsoleArchitecture.md` — dashboard route wiring, source resolution, and mixed-source UI integration.
+- `docs/UI/ReviewPage.md` — proposed page for judging submitted files and reports.
 
 This document covers the **generic consumer-facing presentation layer** on top of those designs.
 
@@ -363,7 +364,7 @@ Session artifacts carry `session_context` so the UI can group by session and epo
 | `report.findings_index` | `application/json` | JSON | Findings index for grouping/filtering |
 | `report.export` | `application/pdf`, `text/html`, varies | Download or auto-detect | Rendered export |
 
-`report.*` marks intentional report deliverables, `output.*` generic outputs, and `runtime.*`/`debug.*` operational evidence. Report metadata stays bounded; report bodies, findings, screenshots, and evidence blobs are not stored inline in metadata. Evidence stays separately addressable when that improves auditability or reuse. PDFs stay download-only unless a viewer is added, and untrusted HTML exports are not injected into the dashboard unsanitized. The UI does not assume every `output.primary` is a report, and report-first surfaces fall back to generic lists when no report exists.
+`report.*` marks intentional report deliverables, `output.*` generic outputs, and `runtime.*`/`debug.*` operational evidence. Report metadata stays bounded; report bodies, findings, screenshots, and evidence blobs are not stored inline in metadata. Evidence stays separately addressable when that improves auditability or reuse. The UI does not assume every `output.primary` is a report, and report-first surfaces fall back to generic lists when no report exists.
 
 ### 11.5 Debug
 

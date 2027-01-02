@@ -270,7 +270,7 @@ POST /api/executions
 
 #### User Flow
 
-1. User navigates to **New Workflow** from the dashboard sidebar or header.
+1. User chooses **Create** in the dashboard header.
 2. The submit form offers:
  - **Instructions** text area
  - **Harness** and **Provider Profile** selectors
@@ -340,6 +340,7 @@ When the user selects "Set up recurring schedule", the panel expands to show:
 3. **Cron preview** — human-readable label (e.g., "Every day at 2:00 AM Pacific")
 4. **Timezone** — dropdown of common IANA timezones + search
 5. **Enabled** — toggle (default: on)
+6. **Category** — proposed and optional; see [Categories](../UI/RecurringSchedulesPage.md#101-categories)
 
 Advanced policy options (overlap, catchup, jitter) are deferred to the schedule detail page after creation to keep the submit form simple.
 
@@ -375,6 +376,7 @@ When a workflow is started with `start_delay`:
 
 - it is immediately visible in Temporal Visibility with `mm_state=scheduled`
 - The dashboard shows it in the workflow list with `dashboardStatus=queued`
+- until it starts, the proposed [Schedules page](../UI/RecurringSchedulesPage.md#15-one-time-runs-that-have-not-started) lists it too
 - the detail page shows `state=scheduled` and a "Scheduled to run at {time}" indicator
 - the execution transitions to `initializing` when the delay elapses
 
@@ -384,14 +386,14 @@ Each time a Temporal Schedule fires:
 
 - a new workflow execution is created with a fresh `workflowId`
 - `taskId == workflowId` for the newly created execution
-- the execution starts with `mm_state=initializing` (or `scheduled` if per-run `start_delay` is applied)
+- the execution reports `mm_state=scheduled` for a moment, or for as long as it is paused, then `initializing`
 - Schedule detail pages show the run history, linking each run to its workflow detail page
 
 ### 6.3 Schedule list and detail routes
 
 | Route | Purpose |
 | --- | --- |
-| `/schedules` | List all recurring schedules (personal scope by default) |
+| `/schedules` | List recurring schedules |
 | `/schedules/:scheduleId` | Schedule detail and run history |
 
 ---

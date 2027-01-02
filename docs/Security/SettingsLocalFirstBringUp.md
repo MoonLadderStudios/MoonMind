@@ -34,7 +34,7 @@ Open **Settings → Providers & Secrets**:
   its consumers. This editor manages secrets; it does not create a Settings
   binding merely by saving one.
 
-**Settings → Instance** edits the `user-workspace` catalog section. That name
+**Settings → Operations** edits the `user-workspace` catalog section. That name
 selects a section, not a person or workspace scope: all settings use one
 instance configuration. The default page does not expose
 `integrations.github.token_ref`, whose descriptor belongs to
@@ -75,7 +75,7 @@ Later Settings operations pass the reference rather than the token.
 ## 3. Bind the reference through the Settings API
 
 This example writes the GitHub descriptor directly; it is not an action on
-**Settings → Instance** and does not create a Source Control connection:
+**Settings → Operations** and does not create a Source Control connection:
 
 ```http
 PATCH /api/v1/settings

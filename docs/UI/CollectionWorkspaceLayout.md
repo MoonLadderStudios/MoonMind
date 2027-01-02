@@ -1,13 +1,17 @@
 # Collection Workspace Layout
 
 Owners: MoonMind Engineering
-Canonical for: reusable collection sidebars, workspace geometry, and the shared Workflow/Recurring entity-detail frame
+Canonical for: dashboard navigation, reusable collection sidebars, workspace geometry, and the shared workflow and schedule entity-detail frame
 
-This document defines durable desired state.
+This document defines durable desired state. Its navigation is a proposed design: the running dashboard still reaches most pages from a Settings dropdown, names the Schedules page Recurring, and has no Review page or direct Security link.
 
 ## 1. Purpose
 
-Define one desktop composition for MoonMind collection surfaces. Workflows, Recurring, and Skills share one contextual sidebar system; that sidebar lists entities and must never become page navigation. Detail routes must not mount a second sidebar beside it.
+Define where each dashboard page lives, and one desktop composition for MoonMind collection surfaces.
+
+Pages where work happens sit in the masthead, one click away. Pages for setup and occasional checks sit in one Settings list. Pages are named for what MoonMind does, never for a department, a role, or a way of working, so people can organize their own work as they like.
+
+Workflows, Schedules, and Skills share one contextual sidebar system; that sidebar lists entities and must never become page navigation. Detail routes must not mount a second sidebar beside it.
 
 ## 2. Non-negotiable geometry
 
@@ -15,36 +19,52 @@ The desktop workspace has two ordered regions below the masthead:
 
 ```text
 ┌──────────────────────────┬───────────────────────────────────────────┐
-│ Collection sidebar       │ Primary page or entity-detail pane        │
-│ workspace left edge      │ fluid workspace; readable widths inside  │
+│ Collection sidebar or    │ Primary page or entity-detail pane        │
+│ Settings list            │ fluid workspace; readable widths inside   │
 └──────────────────────────┴───────────────────────────────────────────┘
 ```
 
-1. The permanent masthead holds the primary workflow journey — **Workflows**, **Create**, and the **System** menu. **Recurring** and **Skills** are System destinations grouped under **Workflow resources**; the System trigger is active on their routes and both render as inline links in the mobile System section.
+1. The permanent masthead holds **Workflows**, **Schedules**, **Review**, **Security**, **Create**, and the **Settings** gear. Every other page is in the Settings list (section 3).
 2. A **collection sidebar**, when the route owns one, is the first child of the route workspace and lists only entities from the active collection.
-3. The primary pane begins immediately after the collection sidebar and consumes the remaining width.
-4. The split workspace must not create a second sidebar or place the collection sidebar inside the detail frame.
-5. A detail pane may constrain prose, forms, logs, or evidence *inside itself*. Those constraints must never move the collection sidebar away from the content edge or create a large empty left margin.
+3. The primary pane begins immediately after the left column and consumes the remaining width.
+4. A route shows at most one left column, either a collection sidebar or the Settings list, and never places it inside the detail frame.
+5. A detail pane may constrain prose, forms, logs, or evidence *inside itself*. Those constraints must never move the left column away from the content edge or create a large empty left margin.
 6. Collection sidebars are route-owned and may be absent where the route contract calls for a full-table or focused single-pane presentation.
 
 On tablet and mobile, the collection sidebar may collapse into a drawer or list-to-detail flow. Hidden desktop controls must leave the accessibility tree.
 
-## 3. Masthead navigation contract
+## 3. Navigation contract
 
-The masthead is React-owned by `DashboardShell` and uses router-native links. It owns brand, top-level route navigation, responsive navigation controls, and global utilities. Collection sidebars must not contain these page links or duplicate this navigation.
+The masthead and the Settings list are React-owned by `DashboardShell`, use router-native links, and are the only page navigation. Collection sidebars must not contain or duplicate these links.
 
-- brand/home control;
-- grouped top-level route links with icons and text labels;
-- unmistakable active-route treatment;
-- flexible spacer;
-- environment, version, account, and settings utilities;
-- compact/collapsed state when supported.
+| Place | Pages, in order |
+| --- | --- |
+| Masthead links | **Workflows** (`/workflows`), **Schedules** (`/schedules`), **Review** (`/review`), **Security** (`/security`) |
+| Masthead button | **Create** (`/workflows/new`) |
+| Masthead gear, named **Settings** | opens Providers & Secrets, with the Settings list beside it |
+| Settings list | **Providers & Secrets** (`/settings/providers-secrets`), **Skills** (`/skills`), **Operations** (`/settings/operations`) |
+| Settings list, under **Advanced** | **Agents** (`/omnigent/agents`), **Policies** (`/omnigent/policies`), **Run files** (`/artifacts`) |
 
-Primary navigation remains visually and structurally distinct from contextual collection lists.
+A page's route does not depend on where it is listed, so moving a page between these places keeps bookmarks and links working.
+
+Masthead rules:
+
+1. Links carry an icon and a text label, with unmistakable active-route treatment. The gear is active on every route in the Settings list, including detail routes.
+2. Brand/home control, environment, version, and account utilities stay visually separate from the page links.
+3. On phones, one masthead menu holds the same links followed by the Settings list, in the same order. Pages do not repeat the list.
+4. Security keeps its Assessments, Targets, and Reports as tabs inside the page. Its link is left out when the deployment does not offer it.
+
+### 3.1 Settings list
+
+The Settings list is a plain, always-visible list rather than a menu, so every page in it can be seen without opening anything.
+
+1. It is the left column of every page it links to on desktop. The open page has `aria-current="page"` and a cue other than color.
+2. A Skills detail route shows the Skills sidebar in its place, at the same width, and the breadcrumb `Settings / Skills / {name}` leads back.
+3. Pages this deployment does not offer are left out, and so is **Advanced** when nothing is under it. If availability cannot be checked, the list shows every page and says so rather than disappearing.
 
 ## 4. Shared collection sidebar primitive
 
-Workflows, Recurring, and Skills use one entity-neutral `CollectionSidebar`/`CollectionWorkspace` primitive with adapters for data and copy. Every adapter supplies:
+Workflows, Schedules, and Skills use one entity-neutral `CollectionSidebar`/`CollectionWorkspace` primitive with adapters for data and copy. Every adapter supplies:
 
 - region and table-slice labels;
 - column header;
@@ -67,21 +87,21 @@ Shared anatomy and behavior:
 7. localized loading, empty, error, and retry states;
 8. right-edge divider and resize/collapse affordance only when the common primitive supports them.
 
-The sidebar is a collapsed slice of its collection list, not a card stack or unrelated menu. All adapters share width, row metrics, header height, padding, border, focus, hover, selected, scrolling, and state components. Entity-specific data remains in adapters; workflow rows must not leak into Recurring or Skills.
+The sidebar is a collapsed slice of its collection list, not a card stack or unrelated menu. All adapters share width, row metrics, header height, padding, border, focus, hover, selected, scrolling, and state components. Entity-specific data remains in adapters; workflow rows must not leak into Schedules or Skills.
 
 ### 4.1 Required desktop adapters
 
 | Route family | Sidebar header | Required desktop behavior |
 | --- | --- | --- |
 | Workflows detail and participating Create surfaces | `Workflow` | Workflow rows and route-derived selection; visible by default on direct detail visits unless the persisted Workflow preference is `hidden`. |
-| Recurring detail | `Recurring` | Recurring schedule rows only; visible by default on `/schedules/{definitionId}` unless the persisted Recurring preference is `hidden`. |
+| Schedule detail | `Schedules` | Recurring schedule rows only; visible by default on `/schedules/{definitionId}` unless the persisted Schedules preference is `hidden`. |
 | Skills detail | `Skill` | Skill rows and route-derived selection; visible by default on `/skills/{skillId}` unless the persisted Skills preference is `hidden`. |
 
-Workflows, Recurring, and Skills each expose the shared `hidden`, `sidebar`, and `table` modes through the collection list-display control, with independent per-collection state and preferences (see [`WorkflowListDisplayModes.md`](WorkflowListDisplayModes.md)). Edge-rail workspace geometry is shared through the neutral `collection-workspace--edge-rail` modifier rather than per-collection CSS forks.
+Workflows, Schedules, and Skills each expose the shared `hidden`, `sidebar`, and `table` modes through the collection list-display control, with independent per-collection state and preferences (see [`WorkflowListDisplayModes.md`](WorkflowListDisplayModes.md)). Edge-rail workspace geometry is shared through the neutral `collection-workspace--edge-rail` modifier rather than per-collection CSS forks.
 
 ## 5. Shared entity-detail frame
 
-Workflow detail and Recurring schedule detail use one `EntityDetailFrame` composition. The entity adapter supplies labels, status semantics, actions, facts, sections, and data; the frame supplies common structure and styling:
+Workflow detail and schedule detail use one `EntityDetailFrame` composition. The entity adapter supplies labels, status semantics, actions, facts, sections, and data; the frame supplies common structure and styling:
 
 1. breadcrumb/back context;
 2. title, subtitle, identity, and status cluster;
@@ -93,20 +113,20 @@ Workflow detail and Recurring schedule detail use one `EntityDetailFrame` compos
 8. localized loading, not-found, permission, and error states;
 9. focus restoration, sticky behavior, and responsive stacking.
 
-Workflow-specific content includes execution progress, steps, logs, artifacts, remediation, and recovery actions. Recurring-specific content includes cadence, next run, schedule policy, configuration, and spawned-run history. These differences are adapters, not reasons for a second page shell.
+Workflow-specific content includes execution progress, steps, logs, artifacts, remediation, and recovery actions. Schedule-specific content includes cadence, next run, schedule policy, configuration, and spawned-run history. These differences are adapters, not reasons for a second page shell.
 
 Shared detail elements must use the same typography, spacing, surface hierarchy, status-chip family, button placement, tab treatment, facts-rail geometry, error presentation, and responsive breakpoints. Destructive actions remain visually separated and capability-gated.
 
 ## 6. Ownership and composition
 
-`DashboardShell` owns the masthead and global providers. A route-family workspace owns its collection sidebar and primary pane as siblings. The detail component owns only the content inside the primary pane.
+`DashboardShell` owns the masthead, the Settings list, and global providers. A route-family workspace owns its collection sidebar and primary pane as siblings. The detail component owns only the content inside the primary pane.
 
 ```text
 DashboardShell
 ├── MastheadNavigation
 └── DashboardContent
-    └── CollectionWorkspace
-        ├── CollectionSidebar
+    └── CollectionWorkspace or Settings page
+        ├── CollectionSidebar or SettingsList
         └── PrimaryPane
             └── EntityDetailFrame | list page | create/preview page
 ```
@@ -116,16 +136,15 @@ Forbidden compositions include:
 - `CenteredPageContainer > CollectionSidebar + Detail`;
 - `EntityDetailFrame > CollectionSidebar`;
 - page-specific copies of sidebar CSS or state components;
-- a second top-level navigation system on Recurring or Skills;
+- a third place for page links, such as a dropdown of pages on desktop;
 - page-navigation links inside a collection sidebar;
-- two adjacent sidebars.
+- two left columns on one route.
 
 ## 7. Tokens and component seams
 
 Shared implementations should converge on neutral names such as:
 
 ```css
---mm-app-rail-width
 --mm-collection-sidebar-width
 --mm-collection-header-height
 --mm-collection-row-height
@@ -161,27 +180,13 @@ All rails, filters, rows, mode controls, tabs, and actions are keyboard reachabl
 
 Representative frontend tests must prove:
 
-1. page navigation remains in the masthead, with Recurring and Skills reachable through the System menu on desktop and inline in the mobile System section;
-2. primary links and the System trigger share common active/focus behavior, and the System trigger is active on Recurring and Skills routes;
-3. each collection sidebar is the first content-region column and is not inside a centered/max-width wrapper;
-4. Workflow, Recurring, and Skills adapters share the same sidebar shell and state components;
-5. direct Workflow, Recurring, and Skills detail routes show the correct entity sidebar by default on desktop;
+1. the masthead links to Workflows, Schedules, Review, Security, Create, and Settings; the Settings list links to every other page, in the same order on desktop and in the phone menu;
+2. masthead links and the gear share common active/focus behavior, and the gear is active on every route in the Settings list;
+3. each route has at most one left column, which is the first content-region column and is not inside a centered/max-width wrapper;
+4. Workflow, Schedules, and Skills adapters share the same sidebar shell and state components;
+5. direct workflow, schedule, and Skills detail routes show the correct entity sidebar by default on desktop;
 6. `/skills` renders the full catalog table, and Skills detail routes honor the persisted display mode;
-7. Workflow and Recurring detail pages render the shared detail-frame regions with entity-specific content;
+7. workflow and schedule detail pages render the shared detail-frame regions with entity-specific content;
 8. sidebar and detail failures remain localized;
 9. mobile removes non-rendered desktop controls from the accessibility tree;
 10. screenshots/layout assertions catch a reintroduced large left margin or centered split workspace.
-
-## 10. Relation to mobile overflow handling
-
-Mobile overflow handling does not change this shared contract: workflow,
-Recurring, Skills, Remediation, and Artifacts keep their existing desktop
-workspace, list-display modes, sidebars, information hierarchy, and action
-semantics. Mobile overflow handling is scoped to the
-inventory/provider/settings responsive rules and the shared dialog bounds.
-`frontend/src/browser/mobileOverflow.browser.test.tsx` renders the Agents,
-Policies, Providers & Secrets, settings, and Artifacts pages in the real
-dashboard shell; the workflow-related
-routes rely on their existing responsive suites (remediationResponsive,
-collection rails, Skills, workflow toolbar), which do not cover every phone
-state.

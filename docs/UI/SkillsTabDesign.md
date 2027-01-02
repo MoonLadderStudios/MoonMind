@@ -11,7 +11,7 @@ On desktop, `/skills` is a list–detail workspace that reuses the dashboard's e
 
 ## 2. Goals
 
-- Dedicated dashboard entry point for skills (route `/skills`) reachable from the **System** menu.
+- Dedicated dashboard entry point for skills (route `/skills`) reachable from the Settings list.
 - Reuse the geometry and neutral primitives in [`CollectionWorkspaceLayout.md`](CollectionWorkspaceLayout.md).
 - Reuse the shared workspace/sidebar foundation defined by [`WorkflowWorkspaceSidebar.md`](WorkflowWorkspaceSidebar.md) and [`WorkflowListDisplayModes.md`](WorkflowListDisplayModes.md); do not create a parallel Skills-only sidebar implementation or copy its CSS.
 - List skills in the shared sidebar and preview the selected skill's `SKILL.md` content (Markdown → HTML) in the main pane.
@@ -23,11 +23,10 @@ On desktop, `/skills` is a list–detail workspace that reuses the dashboard's e
 
 ### 3.1 Navigation
 
-- **Skills** is a System destination: the permanent primary masthead contains only **Workflows**, **Create**, and the **System** trigger, and Skills appears (with Recurring) inside the System menu under the **Workflow resources** section.
-- `/skills` and `/skills/{skillId}` mark the **System** trigger active; the selected child link is active inside the open menu.
-- On mobile, Recurring and Skills render as normal inline links in the mobile System section — never a nested popover inside the drawer.
+- **Skills** is a page in the proposed [Settings list](CollectionWorkspaceLayout.md#31-settings-list); the running dashboard lists it in a Settings dropdown.
+- `/skills` shows the Settings list beside the catalog table. `/skills/{skillId}` shows the Skills sidebar in that place, and the breadcrumb `Settings / Skills / {name}` leads back, so a route never has two left columns.
 - The Skills sidebar is page-local content navigation. It complements rather than replaces the **Skills** route entry.
-- Skills participates in the shared collection list-display system with its own independent state (see 3.2). Selecting a Skills display mode never changes Workflow or Recurring state or preferences.
+- Skills participates in the shared collection list-display system with its own independent state (see 3.2). Selecting a Skills display mode never changes Workflow or Schedules state or preferences.
 
 ### 3.2 Routes and Display Modes
 
@@ -38,7 +37,7 @@ Selection is route-derived:
 
 Route parsing rejects malformed percent encoding, encoded slashes, empty IDs, and extra path segments.
 
-The masthead exposes the shared three-option radio group named **Skills list display** on Skills routes, with **No list**, **Sidebar list**, and **Full table** options. The persisted preferences are `skillsListDisplayMode` (default `table`) and `lastSelectedSkillId` (default empty), independent of the Workflow and Recurring preferences.
+The masthead exposes the shared three-option radio group named **Skills list display** on Skills routes, with **No list**, **Sidebar list**, and **Full table** options. The persisted preferences are `skillsListDisplayMode` (default `table`) and `lastSelectedSkillId` (default empty), independent of the Workflow and Schedules preferences.
 
 | Current route | No list | Sidebar list | Full table |
 | --- | --- | --- | --- |
@@ -52,7 +51,7 @@ Rules: a direct `/skills` visit is always the table; a direct detail visit honor
 ### 3.3 Desktop Workspace Layout
 
 - `/skills` uses the fluid/data-wide shell so the workspace and full table are not constrained by the centered panel width.
-- The full catalog table renders with the shared table primitives; its first column shares the sidebar rail width so switching modes reads as the same list collapsing or expanding. Minimum columns: Skill (label with canonical ID as secondary text), Description, Source, Inputs, Content, and an Open action linking to the canonical detail route. The table owns its empty, loading, and error states.
+- The full catalog table renders with the shared table primitives, and its first column shares the sidebar rail width. Minimum columns: Skill (label with canonical ID as secondary text), Description, Source, Inputs, Content, and an Open action linking to the canonical detail route. The table owns its empty, loading, and error states.
 - Detail routes use the shared `CollectionWorkspace` with the neutral `collection-workspace--edge-rail` geometry: the Skills sidebar is the first workspace column and the primary pane is its sibling.
 - The sidebar starts at the dashboard content region's far-left edge and is never inside a centered/max-width page wrapper. It follows the shared sidebar width, divider, row-height, and independent-scroll behavior.
 - The primary pane uses the remaining width for the selected skill preview or create form. Readable-width constraints may be applied inside the pane, but not around the entire split workspace.

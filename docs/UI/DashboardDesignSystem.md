@@ -204,11 +204,11 @@ The page shell may transition between these two modes within the same route.
 
 ### 7.2 Masthead and workspace geometry
 
-Desktop primary navigation remains in the masthead. When a collection sidebar is present, it is the workspace's first column and the primary pane starts immediately after it.
+Desktop primary navigation remains in the masthead. When a collection sidebar or the Settings list is present, it is the workspace's first column and the primary pane starts immediately after it.
 
-The collection sidebar and primary pane are siblings at the workspace layer. Do not put the collection sidebar inside a detail frame or render a page-navigation sidebar beside it. Constrained and data-wide widths apply only inside the primary pane.
+The collection sidebar and primary pane are siblings at the workspace layer. Do not put the collection sidebar inside a detail frame or render the Settings list beside it. Constrained and data-wide widths apply only inside the primary pane.
 
-Workflows, Recurring, and Skills use the same token-driven collection-sidebar component family while masthead navigation remains a distinct shell component.
+Workflows, Schedules, and Skills use the same token-driven collection-sidebar component family while masthead navigation and the Settings list remain distinct shell components.
 
 ### 7.3 Control deck + data slab pattern
 
@@ -351,28 +351,28 @@ Exercise these states through browser tests or artifact review when changing das
 
 ## 10. Component system
 
-### 10.1 Application rail and collection sidebars
+### 10.1 Page navigation and collection sidebars
 
-Top-level destinations render in the masthead. Collection sidebars are contextual entity lists, not a second home for page navigation.
+Page links render in the masthead and the proposed Settings list, as `docs/UI/CollectionWorkspaceLayout.md` defines. Collection sidebars are contextual entity lists, not another home for page navigation.
 
-Application-rail rules:
+Page-navigation rules:
 
 - active destinations must be unmistakable;
 - hover, focus, and active states remain distinguishable in both themes;
 - icon and label spacing uses shared metrics;
 - an active destination may use controlled bloom and a slightly stronger shell;
-- the rail uses a refined edge-light or horizon separator at its content boundary;
-- version, environment, account, and settings utilities read like a consistent telemetry/utility cluster rather than leftover labels.
+- the masthead and the Settings list each have a refined edge-light or horizon separator at their content boundary;
+- version, environment, and account utilities read like a consistent telemetry/utility cluster rather than leftover labels.
 
 Collection sidebars reuse one header, filter, row, selected state, divider, scrolling container, pinned-current row, and loading/empty/error treatment. They must read as collapsed table slices rather than card stacks. Entity-specific copy and data are adapters; CSS and interaction primitives are shared.
 
 Collection-sidebar rules:
 
-- Workflows, Recurring, and Skills share width, header height, row metrics, padding, borders, focus rings, hover treatment, selected treatment, and state components;
+- Workflows, Schedules, and Skills share width, header height, row metrics, padding, borders, focus rings, hover treatment, selected treatment, and state components;
 - header copy, row data, compact metadata, filter labels, and accessible names are supplied by the entity adapter;
 - the right divider clearly separates local collection navigation from the primary pane;
 - active state remains visible without relying on color alone;
-- the rail and sidebar remain coherent without backdrop filtering;
+- sidebars remain coherent without backdrop filtering;
 - use glass only for bounded control shells and matte/satin row interiors for sustained scanning.
 
 ### 10.2 Buttons
@@ -555,9 +555,9 @@ Specific guidance:
 - large textareas should remain matte and comfortable for sustained reading/editing
 - small utility buttons inside step cards should align with the same button language as the rest of the system
 
-### 11.3 Workflow and recurring schedule detail pages
+### 11.3 Workflow and schedule detail pages
 
-Workflow detail and Recurring schedule detail use the shared `EntityDetailFrame` defined by `docs/UI/CollectionWorkspaceLayout.md`.
+Workflow detail and schedule detail use the shared `EntityDetailFrame` defined by `docs/UI/CollectionWorkspaceLayout.md`.
 
 Shared composition includes:
 
@@ -571,7 +571,7 @@ Shared composition includes:
 - localized loading, permission, not-found, and error states;
 - an elevated or sticky action surface when the entity needs persistent controls.
 
-Typography, spacing, status chips, action placement, tabs, facts-rail geometry, focus behavior, and responsive stacking must match. Workflow adapters supply execution progress, evidence, logs, artifacts, remediation, and recovery. Recurring adapters supply cadence, next run, policy, configuration, and run history.
+Typography, spacing, status chips, action placement, tabs, facts-rail geometry, focus behavior, and responsive stacking must match. Workflow adapters supply execution progress, evidence, logs, artifacts, remediation, and recovery. Schedule adapters supply cadence, next run, policy, configuration, and run history.
 
 The collection sidebar remains a workspace sibling at the far-left content edge. It is never owned by or centered with the detail frame. Do not allow glass effects to compete with evidence density.
 
@@ -693,7 +693,7 @@ component/style owners — not a parallel mobile tree:
 
 Prove repairs with `frontend/src/browser/mobileOverflow.browser.test.tsx`,
 which renders the production Agents, Policies, Providers & Secrets,
-Instance and Operations settings, and Artifacts pages in the dashboard shell
+Operations, and Artifacts pages in the dashboard shell
 at phone, short-landscape, tablet, and desktop sizes plus 200% text in the
 dark theme, and drives their real filter/retry/refresh, policy
 detail/editor, Provider edit/save, and enrollment-drawer journeys; `frontend/src/browser/settingsMobileGutters.browser.test.tsx`

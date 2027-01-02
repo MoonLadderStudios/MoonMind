@@ -5,7 +5,7 @@
 
 ## 1. Purpose
 
-This document defines the dashboard detail page for recurring schedules. It complements the canonical scheduling docs by specifying what happens after a user selects a schedule from the recurring schedule list.
+This document defines the dashboard detail page for recurring schedules. It complements the canonical scheduling docs by specifying what happens after a user selects a recurring schedule on the [Schedules page](./RecurringSchedulesPage.md). One-time runs listed there open Workflow detail instead.
 
 The design intent is simple: a recurring schedule detail page should feel like a close derivative of the normal workflow detail page, with only the differences required by the fact that the primary entity is a schedule definition rather than a single workflow execution.
 
@@ -51,7 +51,7 @@ Navigation rules:
 
 ## 5. Page Composition
 
-The recurring schedule detail page is a schedule adapter rendered through the same `EntityDetailFrame` as Workflow detail. The Recurring sidebar is the single contextual sidebar and a workspace sibling; it lists schedules only and is never mounted inside the frame or beside a page-navigation sidebar. Its heading has a `+` creation action on the right. Rows show Active/Paused icons without next-run text, and there is no sidebar search or refresh action. When this sidebar is visible, `Schedule` labels the top left of the detail pane.
+The recurring schedule detail page is a schedule adapter rendered through the same `EntityDetailFrame` as Workflow detail. The schedule sidebar is the single contextual sidebar and a workspace sibling; it lists recurring schedules only and is never mounted inside the frame or beside another left column. Its heading has a `+` creation action on the right. Rows show Active/Paused icons without next-run text, and there is no sidebar search or refresh action. When this sidebar is visible, `Schedule` labels the top left of the detail pane.
 
 Reuse from workflow detail:
 
@@ -90,11 +90,11 @@ The page should not invent a completely separate visual language. Users should u
 ## 6. Default Detail Layout
 
 ```text
-┌──────────────────┬──────────────────────────┬───────────────────────────────────────────┐
-│ Application rail │ Recurring sidebar        │ Shared EntityDetailFrame                  │
-│ viewport far-left│ content-region far-left  │ breadcrumb + title/state + actions        │
-│                  │                          │ summary/facts + tabs + main + facts rail  │
-└──────────────────┴──────────────────────────┴───────────────────────────────────────────┘
+┌──────────────────────────┬───────────────────────────────────────────┐
+│ Schedule sidebar         │ Shared EntityDetailFrame                  │
+│ content-region far-left  │ breadcrumb + title/state + actions        │
+│                          │ summary/facts + tabs + main + facts rail  │
+└──────────────────────────┴───────────────────────────────────────────┘
 ```
 
 The frame uses the same header spacing, panel rhythm, status family, action placement, summary strip, tabs, facts rail, loading states, error states, and responsive stacking as Workflow detail. Workflow-only steps, artifacts, logs, and remediation are not copied onto the schedule definition.
@@ -117,6 +117,8 @@ The page needs the following schedule data:
 | `id` / `definitionId` | Route key and product identity |
 | `name` | Page title and editable schedule name |
 | `description` | Page subtitle and editable description |
+| `category` | Proposed: optional [category](./RecurringSchedulesPage.md#101-categories) that groups the list |
+| `lastResult` | Proposed, for list rows: the newest finished run's workflow ID, end time, state, outcome, and review sets, and whether a newer run is going |
 | `enabled` | Active/paused state |
 | `cron` | Cadence configuration |
 | `timezone` | Cadence timezone |
@@ -165,6 +167,7 @@ Editable fields:
 
 - schedule name
 - description
+- [category](./RecurringSchedulesPage.md#101-categories) and [Send to Review](./ReviewPage.md#2-what-appears), both proposed
 - enabled/paused state
 - cron expression, optionally filled from a natural-language description with **Convert to cron** ([conversion](../Temporal/WorkflowSchedulingGuide.md#natural-language-conversion))
 - timezone
@@ -274,7 +277,7 @@ requests through `get_instance_access`.
 ## 13. Non-Goals
 
 - Do not make schedule details a separate product surface with a unique design system.
-- Do not render the Recurring sidebar inside the detail frame or a centered/max-width wrapper with a large left margin.
+- Do not render the schedule sidebar inside the detail frame or a centered/max-width wrapper with a large left margin.
 - Do not duplicate workflow execution steps, artifacts, logs, or diagnostics on the schedule page.
 - Do not delete historical workflow executions when deleting a recurring schedule.
 - Do not require a user to create a new schedule just to change a cadence or policy value.

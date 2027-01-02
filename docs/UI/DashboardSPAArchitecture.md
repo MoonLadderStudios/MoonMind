@@ -136,6 +136,7 @@ The SPA shell should be served for recognized dashboard UI paths and deep links,
 - the retired `/workflows/{workflowId}/overview`, `/debug`, `/steps`, `/runs`, and `/artifacts` tab aliases
 - `/schedules`
 - `/schedules/{definitionId}`
+- `/review` and its subroutes (proposed, see [ReviewPage.md](./ReviewPage.md))
 - `/skills`
 - `/skills/*` extensionless subroutes
 - `/settings`
@@ -205,15 +206,13 @@ The shell owns:
 - optional command palette provider;
 - shared workspace and collection-display state.
 
-On desktop, the masthead contains the brand, the primary links Workflows and Create, and the System menu trigger. The brand wordmark is not a heading: each routed page renders its own title as the page's single `h1` and sets the browser tab title, usually through the shared `PageHeader`. Recurring and Skills are System destinations grouped under **Workflow resources**. Navigation uses router-native links (`Link`, `NavLink`, or equivalent), and active state comes from the current route rather than direct DOM mutation; the System trigger is active on Recurring and Skills routes.
+On desktop, the masthead links to Workflows, Schedules, Review, Security, and Create, and its gear opens Settings, whose pages share one side list. This navigation is a proposed design; the running dashboard has a dropdown in place of the gear and list. The brand wordmark is not a heading: each routed page renders its own title as the page's single `h1` and sets the browser tab title, usually through the shared `PageHeader`. Navigation uses router-native links (`Link`, `NavLink`, or equivalent), and active state comes from the current route rather than direct DOM mutation.
 
-Below it, the dashboard content region hosts route-family workspaces. A collection workspace may render one contextual collection sidebar as its first column and a primary pane as its second. That sidebar lists Workflows, Recurring schedules, or Skills for the active route; it never contains top-level page links. The workspace must never render an application-navigation sidebar beside the collection sidebar.
+Below it, the dashboard content region hosts route-family workspaces. A collection workspace may render one contextual collection sidebar as its first column and a primary pane as its second. That sidebar lists Workflows, recurring schedules, or Skills for the active route; it never contains page links. The workspace must never render the Settings list beside the collection sidebar.
 
-`docs/UI/CollectionWorkspaceLayout.md` is canonical for geometry, shared sidebar anatomy, and the common Workflow/Recurring detail frame. List-display controls for participating collections live in the shell/workspace utility area associated with that collection.
+`docs/UI/CollectionWorkspaceLayout.md` is canonical for which page is listed where, geometry, shared sidebar anatomy, and the common workflow and schedule detail frame. List-display controls for participating collections live in the shell/workspace utility area associated with that collection.
 
-Required primitives include `DashboardNavigation`, `DashboardSystemMenu`, `CollectionWorkspace`, `CollectionSidebar`, and `EntityDetailFrame`. Primary destinations (Workflows and Create) render as direct masthead links. Feature-enabled workflow-resource, operations, and system destinations — including Recurring and Skills — render under the System control: a popover on desktop and an inline section in the mobile navigation drawer. Their direct destination URLs remain canonical; System is a menu trigger, not a route or landing page. If `/api/ui/info` fails, System still lists every System destination from the client registry with a note that availability could not be checked, rather than disappearing.
-
-Collection sidebars remain entity lists for their owning collection and never become application navigation. Grouping a destination under System does not move its content or change its route.
+Required primitives include `DashboardNavigation`, a Settings list that replaces `DashboardSystemMenu`, `CollectionWorkspace`, `CollectionSidebar`, and `EntityDetailFrame`. If `/api/ui/info` fails, the Settings list still shows every page from the client registry with a note that availability could not be checked, rather than disappearing.
 
 Legacy server-rendered navigation partials should be removed after the SPA shell owns masthead navigation and global utilities. On tablet/mobile, masthead navigation may use a menu and the collection sidebar may collapse into a list-to-detail flow. Non-rendered desktop controls must be absent from the accessibility tree.
 
@@ -275,7 +274,7 @@ Rules:
 
 The SPA is code-split: the served HTML references a hashed entry bundle, and the entry bundle references hashed lazy page chunks. The workflows workspace loads the Create and Detail chunks only when their route renders; its desktop shell lives outside the Detail chunk so the sidebar can render while Detail loads. The API gzips static assets and JSON for clients that accept it (`api_service/response_compression.py`), excluding SSE and `text/plain` log streams because compression would hold back streamed output. Every file must come from one build. Skew has two independent defenses; neither may be removed without the other being strengthened:
 
-- **Client-side skew detection (fail-soft, loud).** The client compiles in its dashboard destination registry (`frontend/src/lib/dashboardRoutes.ts`, which also drives route resolution) and compares the shared contract — destination keys, paths and capability keys — against `destinations` from `/api/ui/info`. Labels and icons are not compared, so a wording change is not reported as skew. A mismatch means the browser is executing assets from a different build than the API. The client must **not** discard the `uiInfo` payload on mismatch — server-provided capability flags remain the runtime truth and feature-gated navigation (for example the System menu) must keep working. Instead it renders a visible `role="alert"` version-skew banner (`.ui-version-skew-banner`) naming the server build id and logs the mismatch. Lazy chunk-load failures reload once per build id (`dynamicImportRecovery`) and otherwise surface the styled route error state.
+- **Client-side skew detection (fail-soft, loud).** The client compiles in its dashboard destination registry (`frontend/src/lib/dashboardRoutes.ts`, which also drives route resolution) and compares the shared contract — destination keys, paths and capability keys — against `destinations` from `/api/ui/info`. Labels and icons are not compared, so a wording change is not reported as skew. A mismatch means the browser is executing assets from a different build than the API. The client must **not** discard the `uiInfo` payload on mismatch — server-provided capability flags remain the runtime truth and feature-gated navigation (for example the Settings list) must keep working. Instead it renders a visible `role="alert"` version-skew banner (`.ui-version-skew-banner`) naming the server build id and logs the mismatch. Lazy chunk-load failures reload once per build id (`dynamicImportRecovery`) and otherwise surface the styled route error state.
 - **Deployment-side coherence verification.** `tools/verify_deployed_ui_assets.py --base-url <deployment>` fetches the served HTML, every asset it references, and every lazy chunk referenced by the entry bundle, and fails on any 404 or cross-build incoherence. Run it after every deploy.
 
 Operational rule: never hot-patch individual dist files into a running container (`docker cp` of an entry bundle without its chunks leaves a mixed-build static directory that appears to work only for browsers with warm caches). Ship UI changes by rebuilding and redeploying the image; the frontend dist is always rebuilt from source during the image build and verified by `tools/verify_vite_manifest.py`.
@@ -412,8 +411,8 @@ MoonMind can be considered fully converted when:
 10. Live update lifecycle is owned by the persistent shell with compact polling fallback.
 11. Shared code seams for Omnigent alignment are explicit and isolated.
 12. Tests cover client routing, direct deep links, API fallback exclusion, navigation, query persistence, and feature-gated routes.
-13. Workflows, Recurring, and Skills use the shared collection-sidebar primitive at the content edge.
-14. Workflow and Recurring detail routes use the shared entity-detail frame and are never wrapped with their sidebar inside a centered page container.
+13. Workflows, Schedules, and Skills use the shared collection-sidebar primitive at the content edge.
+14. Workflow and schedule detail routes use the shared entity-detail frame and are never wrapped with their sidebar inside a centered page container.
 
 ---
 
@@ -423,9 +422,9 @@ Frontend tests should cover:
 
 - route rendering under the client router;
 - internal navigation without `window.location.assign`;
-- active masthead state, including System-trigger activation on Recurring and Skills routes;
-- masthead and single collection-sidebar geometry;
-- shared Workflow/Recurring detail-frame composition;
+- active masthead state, including the gear on every route in the Settings list;
+- masthead and single left-column geometry;
+- shared workflow and schedule detail-frame composition;
 - QueryClient persistence across route changes;
 - page-level error boundaries;
 - capability endpoint loading/failure states;

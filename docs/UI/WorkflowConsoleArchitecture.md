@@ -91,11 +91,13 @@ The dashboard relies on two generated outputs:
 | `/workflows/new` | Start Workflow page |
 | `/workflows/{workflowId}` | Workflow detail |
 | `/workflows/{workflowId}/{chat\|overview\|execution\|evidence\|debug}` | Workflow detail tabs |
-| `/schedules`, `/schedules/{definitionId}` | Recurring schedule list and detail |
-| `/skills` | Agent skill management |
+| `/schedules`, `/schedules/{definitionId}` | Schedules and recurring schedule detail (see [RecurringSchedulesPage.md](./RecurringSchedulesPage.md)) |
+| `/review` | Proposed page for judging what runs produce (see [ReviewPage.md](./ReviewPage.md)) |
+| `/skills`, `/skills/{skillId}` | Agent skill management |
+| `/security/{assessments\|targets\|reports}` | Security assessments, their targets, and their reports |
 | `/settings/*` | Configuration pages (see [SettingsPage.md](./SettingsPage.md)) |
 | `/oauth-terminal` | OAuth terminal sessions (the only place xterm.js is used) |
-| `/artifacts`, `/omnigent/agents`, `/omnigent/policies` | Supporting console pages |
+| `/artifacts`, `/omnigent/agents`, `/omnigent/policies` | Files saved by runs, agent definitions, and policies |
 
 The detail subroutes `steps` and `runs` are aliases for `execution`, and `artifacts` is an alias for `evidence` (`frontend/src/lib/workflowDetailRoutes.ts`). `/secrets` redirects to `/settings/providers-secrets` and `/workers` to `/settings/operations`.
 

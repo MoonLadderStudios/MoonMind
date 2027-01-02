@@ -134,7 +134,7 @@ plan and retained reports.
 
 ## Planning from Create
 
-The `security-plan` preset is the Security workspace's start action, and goals
+The `security-plan` preset is the start action on the `/security` page, and goals
 that name a security plan select it. The operator picks a subject type
 (`application`, an [`endpoint`](EndpointAssessment.md#planning-an-endpoint)
 assessed offline, or `network` for [exported configurations](NetworkConfigAssessment.md)),

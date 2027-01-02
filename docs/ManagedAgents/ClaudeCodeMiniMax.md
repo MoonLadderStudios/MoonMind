@@ -67,7 +67,7 @@ If auto-seeding has already run, create the profile through the dashboard or the
 
 ### Dashboard
 
-1. Open the dashboard and navigate to **Settings → Provider Profiles → Create Profile**.
+1. Open **Settings → Providers & Secrets** and choose **Add profile**.
 2. Fill in:
    - **Profile ID**: `claude_minimax`
    - **Runtime**: `claude_code`
