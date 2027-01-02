@@ -407,7 +407,8 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("native", [True, False])
-async def test_unverified_native_close_restores_only_claimed_issue(journey, monkeypatch, native):
+@pytest.mark.parametrize("disclosure_missing", [False, True])
+async def test_unverified_native_close_restores_only_claimed_issue(journey, monkeypatch, native, disclosure_missing):
     from unittest.mock import AsyncMock
     from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
 
@@ -421,7 +422,8 @@ async def test_unverified_native_close_restores_only_claimed_issue(journey, monk
     url = f"https://github.com/{repo}/pull/7"
     review = await tools.update_github_issue_status(
         {**inputs, "mode": "code_review", "requireVerification": False},
-        {**context, "previousOutputs": {"pullRequestUrl": url, "headSha": head, "baseBranch": "main"}},
+        {**context, "previousOutputs": {"pullRequestUrl": url, "headSha": head, "baseBranch": "main",
+            **({"remainingRequirements": ["AC-2: Needs native render proof. Verifiable by: GPU CI"]} if disclosure_missing else {})}},
         github_service_factory=lambda: service,
     )
     assert review.status == "COMPLETED", review.outputs
@@ -437,7 +439,7 @@ async def test_unverified_native_close_restores_only_claimed_issue(journey, monk
         "base": {"ref": "main"}, "head": {"ref": "work", "sha": head, "repo": {"full_name": repo}},
     }))
     monkeypatch.setattr(service, "read_pull_request_verification_disclosure", AsyncMock(
-        return_value="## Unverified criteria\n\n- AC-2: Needs native render proof. Verifiable by: GPU CI"
+        return_value=None if disclosure_missing else "## Unverified criteria\n\n- AC-2: Needs native render proof. Verifiable by: GPU CI"
     ))
     monkeypatch.setattr(service, "read_repository_target", AsyncMock(
         return_value={"ref": "refs/heads/main", "revision": merge}
@@ -2237,7 +2239,7 @@ async def test_verified_handoff_survives_transient_comment_read_failure(journey,
     None, "changed_head", "changed_base", "hold", "successor", "expired_successor",
     "github_503", "authority_unavailable", "unknown_dispatch", "verification_missing",
     "mixed", "lost_label_ack", "normal", "normal_mixed",
-    "pending_lease_ack", "pending_lease_unapplied", "pending_conflict",
+    "pending_lease_ack", "pending_lease_unapplied", "pending_conflict", "remaining_requirements",
 ])
 async def test_accepted_pr_survives_first_finalization_read_outage(journey, monkeypatch, obstruction):
     """The accepted native publication exists before the first status read."""
@@ -2269,6 +2271,10 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
         "pullRequestUrl": url,
         "publishContext": {"pullRequestUrl": url, "acceptedPublishedHead": accepted},
     }
+    if obstruction == "remaining_requirements":
+        context["previousOutputs"].update(prUrl=url, prHead=head,
+            remainingRequirements=["AC-2: Needs native render proof. Verifiable by: GPU CI"],
+            verificationSummary="Outstanding AC-2 at exact candidate head")
     finalize = {
         "repository": "example/repo", "issueNumber": receipt.issue_number,
         "mode": "finalize_after_pr_or_done",
@@ -2442,6 +2448,9 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
     if obstruction in {"pending_lease_ack", "pending_lease_unapplied"}:
         assert retained.pending_comment_body is None
         obstruction = None
+    remaining_case = obstruction == "remaining_requirements"
+    if remaining_case:
+        obstruction = None
     if obstruction:
         assert "publication_review" not in retained.finalization_json
         if obstruction == "mixed":
@@ -2463,7 +2472,10 @@ async def test_accepted_pr_survives_first_finalization_read_outage(journey, monk
         assert sweep["results"][0]["reasonCode"] == "publication_review_confirmed", sweep
         handoff = parse_attempt_comment(retained.comment_body).handoff
         assert (handoff.pr_url, handoff.pr_head, handoff.pr_base) == (url, head, "main")
-        assert handoff.activity == "awaiting-review" and handoff.next_action == "continue_review"
+        assert handoff.activity == "awaiting-review" and handoff.next_action == ("verify" if remaining_case else "continue_review")
+        if remaining_case:
+            assert handoff.remaining_requirements == ("AC-2: Needs native render proof. Verifiable by: GPU CI",)
+            assert handoff.verification_summary == "Outstanding AC-2 at exact candidate head"
         assert handoff.retry_remaining == 3 and handoff.writers_stopped
         assert state["labels"] == ["status: code-review"]
         assert retained.finalization_json["publication_review"]["prUrl"] == url

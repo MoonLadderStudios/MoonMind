@@ -859,9 +859,15 @@ async def _reconcile_accepted_review(store, receipt, publication, service):
         receipt = await store.get(receipt.owner)
         handoff = parse_attempt_comment(receipt.comment_body).handoff
     # Confirm the existing accepted candidate on this very same attempt.
+    gap = (receipt.finalization_json or {}).get("publication_gap") or {}
+    if gap and (gap.get("prUrl"), gap.get("headSha")) != (publication["prUrl"], publication["headSha"]):
+        raise ValueError("publication_review_gap_conflict")
+    remaining = tuple(dict.fromkeys((*handoff.remaining_requirements, *(gap.get("remainingRequirements") or ()))))[:20]
     wanted = render_attempt_comment(replace(
         handoff, activity="awaiting-review", outcome="implemented",
-        next_action="continue_review", pending_disposition="to_code_review",
+        next_action="verify" if remaining else "continue_review", pending_disposition="to_code_review",
+        remaining_requirements=remaining,
+        verification_summary=gap.get("verificationSummary") or handoff.verification_summary,
         pr_url=publication["prUrl"], pr_head=publication["headSha"],
         pr_base=publication["baseBranch"], saved_branch="", saved_sha="",
         writers_stopped=True,

@@ -6045,6 +6045,22 @@ async def test_post_merge_handoff_checks_new_disclosure_on_unmarked_body() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("disclosure", [None, ""])
+async def test_retained_review_gap_requires_explicit_current_disclosure(disclosure) -> None:
+    reader = _AdmittedReader(_merged_pr(), disclosure=disclosure)
+    reason = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+        retained_requirements=("AC-2: Needs GPU CI",),
+    )
+    if disclosure is None:
+        assert isinstance(reason, story_tools._MergedUnverified)
+        assert reason.remaining_requirements == ("AC-2: Needs GPU CI",)
+    else:
+        assert reason is None
+
+
+@pytest.mark.asyncio
 async def test_post_merge_handoff_rejects_same_branch_from_fork() -> None:
     reader = _AdmittedReader(_merged_pr(head_repository="someone/repo"))
 

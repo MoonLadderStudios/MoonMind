@@ -258,6 +258,7 @@ class IssueClaimStore:
     async def record_finalization(
         self, owner: str, phase: str, value: dict[str, Any], *,
         publication_review_eligible: bool = False,
+        publication_gap: dict[str, Any] | None = None,
     ) -> None:
         """Pin terminal intent, plan, confirmed observation, and released result."""
         if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent"}:
@@ -284,6 +285,21 @@ class IssueClaimStore:
                 # identity. A previously unavailable gate may be confirmed
                 # later, but an accepted identity never changes.
                 receipts["publication_gate"] = value
+            if publication_gap:
+                if phase != "publication" or (
+                    publication_gap.get("prUrl"), publication_gap.get("headSha")
+                ) != (value.get("prUrl"), value.get("headSha")):
+                    raise ValueError("claim_publication_conflict: verification gap targets another candidate")
+                previous_gap = receipts.get("publication_gap") or {}
+                # Same-revision sparse retries cannot erase previously learned
+                # obligations. Authoritative disclosure may later clear them.
+                receipts["publication_gap"] = {
+                    **publication_gap,
+                    "remainingRequirements": list(dict.fromkeys([
+                        *(previous_gap.get("remainingRequirements") or ()),
+                        *publication_gap["remainingRequirements"],
+                    ]))[:20],
+                }
             row.finalization_json = receipts
 
     async def confirm_comment_update(self, owner: str, body: str) -> None:
