@@ -781,6 +781,7 @@ _RESERVATION_EXCLUSION_REASONS = {
     "settled_status_retained": "lifecycle_ineligible",
     "operator_hold": "operator_hold",
     "claim_read_failure": "github_evidence_unavailable",
+    "publication_review_pending": "publication_review_pending",
     "claim_actor_unavailable": "github_evidence_unavailable",
     "untrusted_claim_poster": "untrusted_claim_evidence",
     # The comments were read; one just cannot be parsed, so it still reserves.
@@ -843,6 +844,7 @@ _EXCLUSION_PHRASES = {
     "cooling_down": ("cooldown", "cooldown"),
     "author_mismatch": ("author scope", "author scope"),
     "recovery_handoff_missing": ("a missing recovery handoff", "missing recovery handoffs"),
+    "publication_review_pending": ("an accepted PR awaiting status recovery", "accepted PRs awaiting status recovery"),
 }
 
 
