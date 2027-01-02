@@ -1245,7 +1245,7 @@ describe('Dashboard shared entry', () => {
       ['Repository', 'MoonLadderStudios/MoonMind'],
       ['Model', 'gpt-6'],
       ['Effort', 'high'],
-    ];
+    ] as const;
     for (const [label, value] of setupFacts) {
       expect(within(cardList).queryByText(label, { exact: true })).toBeNull();
       expect(within(cardList).queryByText(value, { exact: true })).toBeNull();
