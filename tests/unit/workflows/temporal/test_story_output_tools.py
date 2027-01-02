@@ -5943,7 +5943,11 @@ _MERGED_HANDOFF = {
 
 
 @pytest.mark.asyncio
-async def test_no_diff_exact_target_with_unverified_criterion_cannot_close():
+@pytest.mark.parametrize("continuation_fault", [None, "unverified", "detached", "stale_target", "unclaimed", "unaccepted_pr"])
+async def test_no_diff_exact_target_with_unverified_criterion_cannot_close(continuation_fault):
+    from unittest.mock import AsyncMock
+    from moonmind.workflows.temporal.issue_claim_store import ClaimReceipt
+
     reader = _AdmittedReader(_merged_pr())
     gate = {"verdict": "FULLY_IMPLEMENTED", "validatedRefs": {"acceptance": {
         "schemaVersion": "acceptance/v1",
@@ -5958,14 +5962,48 @@ async def test_no_diff_exact_target_with_unverified_criterion_cannot_close():
                          "reason": "Missing GPU proof", "verifiableBy": "GPU CI"}}],
         "freshness": {"policy": "content"},
     }}}
+    context = None
+    inputs = {"mode": "finalize_after_pr_or_done", "repository": "acme/repo",
+              "issueNumber": 4, "verificationPayload": gate,
+              "previousOutputs": {"push_status": "no_commits"}}
+    if continuation_fault:
+        context = {"verified_issue_claim": continuation_fault != "unclaimed",
+                   "issue_claim_receipt": ClaimReceipt(
+                       owner="default/verification", repository="acme/repo", issue_number=4,
+                       attempt_id="successor", actor_id="1", comment_body="", comment_id="1",
+                       confirmed=True, pending_comment_body=None, released=False,
+                       finalization_json={"verification_input": {
+                           "baseRef": "refs/heads/main", "mergeSha": "c" * 40,
+                           "remainingRequirements": ["AC-2"],
+                       }})}
+        if continuation_fault != "unverified":
+            gate["validatedRefs"]["acceptance"]["evidence"][1] = {
+                "requirementId": "AC-2", "evidenceRefs": ["test:two"],
+            }
+        if continuation_fault == "detached":
+            reader.commit_is_ancestor = AsyncMock(return_value=False)
+        if continuation_fault == "stale_target":
+            reader.read_repository_target = AsyncMock(return_value={
+                "ref": "refs/heads/main", "revision": "f" * 40,
+                "contentDigest": "git-tree:" + "f" * 40,
+            })
+        if continuation_fault == "unaccepted_pr":
+            inputs["pullRequestUrl"] = "https://github.com/acme/repo/pull/9"
     result = await story_tools._update_github_issue_status(
-        {"mode": "finalize_after_pr_or_done", "repository": "acme/repo",
-         "issueNumber": 4, "verificationPayload": gate,
-         "previousOutputs": {"push_status": "no_commits"}},
-        github_service_factory=lambda: reader,
+        inputs, context, github_service_factory=lambda: reader,
     )
-    assert result.status == "FAILED"
-    assert "AC-2" in result.outputs["remainingEvidence"]
+    assert result.status == "FAILED", result.outputs
+    if not continuation_fault or continuation_fault == "unverified":
+        assert "AC-2" in result.outputs["remainingEvidence"]
+    elif continuation_fault == "detached":
+        assert "unreadable" in result.outputs["remainingEvidence"]
+        reader.commit_is_ancestor.assert_awaited_once()
+    elif continuation_fault == "stale_target":
+        assert "current completion target" in result.outputs["remainingEvidence"]
+    elif continuation_fault == "unclaimed":
+        assert result.outputs["reasonCode"] == "controlling_claim_unavailable"
+    elif continuation_fault == "unaccepted_pr":
+        assert result.outputs["reasonCode"] == "verification_only_publication_denied"
     assert "sideEffect" not in result.outputs
 
 
