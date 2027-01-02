@@ -5843,6 +5843,18 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             and workflow.patched("run-merged-verification-only-v1")
         )
 
+    def _merged_verification_publication_fenced(self) -> bool:
+        """Historical PR evidence never grants publication to a read-only continuation."""
+        return (
+            self._merged_verification_only()
+            and not self._publish_context.get("mergedVerificationRepairAdmitted")
+            and self._workflow_patch_enabled("run-merged-verification-publication-fence-v2")
+        )
+
+    def _clear_merged_verification_pr(self) -> None:
+        self._pull_request_url = None
+        self._publish_context.pop("pullRequestUrl", None)
+
     def _assessment_gated_step_skip_reason(
         self, node: Mapping[str, Any]
     ) -> str | None:
@@ -14341,6 +14353,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     self._refresh_step_readiness(updated_at=workflow.now())
                     self._update_memo()
                     continue
+            if self._merged_verification_publication_fenced():
+                self._clear_merged_verification_pr()
+                require_pull_request_url = False
+                pull_request_url = None
             if workflow.patched(
                 RUN_ISSUE_IMPLEMENT_PR_HANDOFF_AUTHORITY_PATCH
             ):
@@ -16497,11 +16513,15 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 )
                 and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
             )
+            if tool_type == "agent_runtime" and self._merged_verification_publication_fenced():
+                read_only_issue_check = True
             self._record_execution_context(
                 node_id=node_id,
                 execution_result=execution_result,
                 discover_pr=not read_only_issue_check,
             )
+            if self._merged_verification_publication_fenced():
+                self._clear_merged_verification_pr()
             if self._gated_continuation_request and workflow.patched(
                 RUN_GATED_STEP_CONTINUATION_PATCH
             ):
@@ -17234,6 +17254,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             require_pull_request_url = False
             pull_request_url = None
 
+        if self._merged_verification_publication_fenced():
+            self._clear_merged_verification_pr()
+            require_pull_request_url = False
+            pull_request_url = None
+
         if require_pull_request_url and pull_request_url is None:
             repair_candidate_outputs: Mapping[str, Any] = {}
             if execution_result is not None:
@@ -17462,6 +17487,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_reason = "Jira issue agent completed; no PR output required"
             if self._merge_automation_requested(parameters):
                 self._publish_context["mergeAutomationStatus"] = "not_applicable"
+        if self._merged_verification_publication_fenced():
+            self._clear_merged_verification_pr()
+            pull_request_url = None
         # Persist the PR URL so the workflow output can determine if a PR was created.
         self._pull_request_url = pull_request_url
         publish_mode = self._publish_mode(parameters)
@@ -20199,6 +20227,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "prUrl": pull_request_url,
             "prHead": revision,
             "remainingRequirements": requirements,
+            **({"retainedObligations": [
+                {"requirementId": row.requirement_id,
+                 **({"obligationDigest": row.obligation_digest} if row.obligation_digest else {})}
+                for row in rows if row.unverified is not None
+            ]} if self._workflow_patch_enabled("run-retained-verification-obligations-v1") else {}),
             "verificationSummary": (
                 f"{len(requirements)} outstanding criteria; see the verification "
                 f"disclosure on {pull_request_url} for commit {revision}."

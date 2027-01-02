@@ -1011,15 +1011,28 @@ async def _completed_verification_subject(client, receipt, handoff, now, store, 
     await _runtime_no_work(store, agents, receipt, service, undispatched_agents=undispatched,
         runtimeless_agents=runtimeless, compare_verdicts=state.setdefault("compareVerdicts", {}),
         accepted_head=preserved["prHeadSha"])
-    from moonmind.workflows.temporal.story_output_tools import _disclosure_preview
+    from moonmind.workflows.temporal.story_output_tools import _disclosure_preview, redact_comment_body
     disclosure = await service.read_pull_request_verification_disclosure(
         receipt.repository, handoff.pr_url, head_sha=preserved["prHeadSha"],
         admitted_workflow_id=workflow_id,
     )
+    from moonmind.workflows.skills.acceptance_contract import retained_verification_bindings
+
     requirements = list(handoff.remaining_requirements)
+    gap_record = (receipt.finalization_json or {}).get("publication_gap") or {}
+    typed = ()
+    if (gap_record.get("prUrl"), gap_record.get("headSha")) == (handoff.pr_url, preserved["prHeadSha"]):
+        requirements.extend(gap_record.get("remainingRequirements") or ())
+        typed = gap_record.get("retainedObligations") or ()
+        requirements.extend(gap_record.get("unboundRequirements") or ())
     if disclosure:
         gap = _disclosure_preview("Exact revision disclosure", disclosure, preserved["mergeSha"])
-        requirements.extend(gap.remaining_requirements or (gap.remaining_evidence[:300],))
+        # The portable comment's preview is bounded, but the local typed
+        # ledger must not silently drop the 21st or a later disclosed ID.
+        requirements.extend([
+            redact_comment_body(line[2:].strip()) for line in disclosure.splitlines()
+            if line.startswith("- ") and line[2:].strip()
+        ] or (gap.remaining_evidence[:300],))
     if not requirements:
         raise ValueError("merged_verification_requirements_unavailable")
     await _verify_current_verification_lineage(receipt, handoff, service, now)
@@ -1028,7 +1041,8 @@ async def _completed_verification_subject(client, receipt, handoff, now, store, 
         "attemptId": receipt.attempt_id, "ownerRunId": str(described.run_id),
         "prUrl": handoff.pr_url, "headSha": preserved["prHeadSha"],
         "mergeSha": preserved["mergeSha"], "baseRef": f'refs/heads/{preserved["prBase"]}',
-        "remainingRequirements": list(dict.fromkeys(requirements))[:20],
+        "remainingRequirements": list(dict.fromkeys(row[:300] for row in requirements))[:20],
+        **retained_verification_bindings(requirements, typed),
         "writersStopped": True, "preservationVerified": True,
     }
 
@@ -1104,10 +1118,16 @@ async def _continued_verification_subject(client, receipt, handoff, now, store, 
         compare_verdicts=state.setdefault("compareVerdicts", {}), accepted_head=observed["prHeadSha"])
     lineage = await _verify_current_verification_lineage(receipt, handoff, service, now, settling=True)
     described = await client.get_workflow_handle(receipt.owner.split("/", 1)[1]).describe()
+    from moonmind.workflows.skills.acceptance_contract import retained_verification_bindings
+
     requirements = list(original["remainingRequirements"])
     requirements.extend(handoff.remaining_requirements)
+    bindings = retained_verification_bindings(requirements, original.get("retainedObligations") or ())
+    bindings["unboundRequirements"] = list(dict.fromkeys([
+        *original.get("unboundRequirements", ()), *bindings["unboundRequirements"],
+    ]))
     return {
-        **original, "sourceAttemptId": original.get("sourceAttemptId", original["attemptId"]),
+        **original, **bindings, "sourceAttemptId": original.get("sourceAttemptId", original["attemptId"]),
         "attemptId": receipt.attempt_id, "ownerRunId": str(described.run_id),
         "remainingRequirements": list(dict.fromkeys(requirements))[:20],
     }, min(lineage.retry_remaining, handoff.retry_remaining)

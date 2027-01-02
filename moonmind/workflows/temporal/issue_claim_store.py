@@ -270,6 +270,7 @@ class IssueClaimStore:
         self, owner: str, phase: str, value: dict[str, Any], *,
         publication_review_eligible: bool = False,
         publication_gap: dict[str, Any] | None = None,
+        publication_retained_proof: dict[str, Any] | None = None,
     ) -> None:
         """Pin terminal intent, plan, confirmed observation, and released result."""
         if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent", "merged_verification_subject"}:
@@ -296,6 +297,13 @@ class IssueClaimStore:
                 # identity. A previously unavailable gate may be confirmed
                 # later, but an accepted identity never changes.
                 receipts["publication_gate"] = value
+            if publication_retained_proof:
+                if (
+                    phase != "publication" or not receipts.get("verification_input")
+                    or publication_retained_proof.get("publication") != value
+                ):
+                    raise ValueError("claim_publication_conflict: proof requires the exact verification repair")
+                receipts["retained_verification_repair_proof"] = publication_retained_proof
             if publication_gap:
                 if phase != "publication" or (
                     publication_gap.get("prUrl"), publication_gap.get("headSha")
@@ -304,12 +312,26 @@ class IssueClaimStore:
                 previous_gap = receipts.get("publication_gap") or {}
                 # Same-revision sparse retries cannot erase previously learned
                 # obligations. Authoritative disclosure may later clear them.
+                from moonmind.workflows.skills.acceptance_contract import retained_verification_bindings
+
+                requirements = list(dict.fromkeys([
+                    *(previous_gap.get("remainingRequirements") or ()),
+                    *publication_gap["remainingRequirements"],
+                ]))
+                bindings = retained_verification_bindings(
+                    requirements, [
+                        *(previous_gap.get("retainedObligations") or ()),
+                        *(publication_gap.get("retainedObligations") or ()),
+                    ],
+                )
+                bindings["unboundRequirements"] = list(dict.fromkeys([
+                    *previous_gap.get("unboundRequirements", ()),
+                    *publication_gap.get("unboundRequirements", ()),
+                    *bindings["unboundRequirements"],
+                ]))
                 receipts["publication_gap"] = {
-                    **publication_gap,
-                    "remainingRequirements": list(dict.fromkeys([
-                        *(previous_gap.get("remainingRequirements") or ()),
-                        *publication_gap["remainingRequirements"],
-                    ]))[:20],
+                    **publication_gap, **bindings,
+                    "remainingRequirements": requirements[:20],
                 }
             row.finalization_json = receipts
 

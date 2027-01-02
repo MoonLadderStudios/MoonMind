@@ -1620,7 +1620,7 @@ async def test_completed_verification_blocked_owner_records_exact_pending_candid
     }))
     monkeypatch.setattr(service, "commit_is_ancestor", AsyncMock(return_value=True))
     monkeypatch.setattr(service, "read_pull_request_verification_disclosure",
-        AsyncMock(return_value=None if fault == "no_gap" else "- Verify target rendering"))
+        AsyncMock(return_value=None if fault == "no_gap" else "- AC-2: Verify target rendering Verifiable by: GPU CI"))
     described = _closed(WorkflowExecutionStatus.COMPLETED, "MoonMind.UserWorkflow", "done-run")
     described.memo = AsyncMock(return_value={"objectiveOutcome": "verification_blocked"})
     handle = SimpleNamespace(
@@ -1646,7 +1646,9 @@ async def test_completed_verification_blocked_owner_records_exact_pending_candid
         assert candidate["attemptId"] == review.attempt_id
         assert candidate["mergeSha"] == merge
         assert candidate["headSha"] == head
-        assert candidate["remainingRequirements"] == ["Verify target rendering"]
+        assert candidate["remainingRequirements"] == ["AC-2: Verify target rendering Verifiable by: GPU CI"]
+        assert candidate["retainedObligations"] == [{"requirementId": "AC-2"}]
+        assert candidate["unboundRequirements"] == []
         # The normal automatic search consumes the locally proven released
         # continuation, without relying on authored flags or another scheduler.
         brief = await tools.load_github_issue_preset_brief(
@@ -1681,6 +1683,7 @@ async def test_completed_verification_blocked_owner_records_exact_pending_candid
             assert continued["attemptId"] == successor.attempt_id
             assert continued["mergeSha"] == candidate["mergeSha"]
             assert continued["remainingRequirements"] == candidate["remainingRequirements"]
+            assert continued["retainedObligations"] == candidate["retainedObligations"]
             third = await tools.load_github_issue_preset_brief(
                 {"repository": "example/repo", "issueSearch": ""},
                 {"execution_owner": "default/verification-third"},
