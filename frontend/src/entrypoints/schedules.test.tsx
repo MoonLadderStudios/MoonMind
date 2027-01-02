@@ -1075,6 +1075,24 @@ describe("SchedulesPage", () => {
     },
   );
 
+  it("shows a coalesced provider wait without pausing or disabling Run Now", async () => {
+    mockScheduleDetailFetch(fetchSpy, {
+      lastDispatchStatus: "deferred",
+      lastDispatchError: "auth_expired",
+      providerReadinessWait: {
+        waiting: true, count: 12, since: "2026-06-24T02:00:00Z",
+        lastOccurrence: "2026-06-24T03:00:00Z", reason: "auth_expired",
+      },
+      permissions: { canEdit: true, canRunNow: true },
+    });
+    renderWithClient(<SchedulesPage payload={detailPayload} />);
+    await screen.findByRole("heading", { name: "Nightly detail sweep" });
+    expect(screen.getAllByText("Waiting for provider").length).toBeGreaterThan(0);
+    expect(screen.getByText("12 since 2026-06-24T02:00:00Z")).not.toBeNull();
+    expect(screen.getByText("auth_expired")).not.toBeNull();
+    expect((screen.getByRole("button", { name: "Run now" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("loads the recurring schedule detail route by the routed definition id", async () => {
     mockScheduleDetailFetch(fetchSpy, {
       permissions: {

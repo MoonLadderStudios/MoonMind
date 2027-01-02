@@ -54,6 +54,10 @@ const ScheduleSchema = z.object({
   timezone: z.string(),
   lastDispatchStatus: z.string().nullable().optional(),
   lastDispatchError: z.string().nullable().optional(),
+  providerReadinessWait: z.object({
+    waiting: z.boolean(), count: z.number(), since: z.string(),
+    lastOccurrence: z.string(), reason: z.string(),
+  }).passthrough().nullable().optional(),
   nextRunAt: z.string().nullable().optional(),
   lastScheduledFor: z.string().nullable().optional(),
   scopeType: z.string().optional(),
@@ -451,7 +455,7 @@ function scheduleState(schedule: Schedule): 'active' | 'paused' | 'attention' {
     return 'paused';
   }
   const status = String(schedule.lastDispatchStatus || '').toLowerCase();
-  return status.includes('error') || status.includes('failed') ? 'attention' : 'active';
+  return status === 'deferred' || status.includes('error') || status.includes('failed') ? 'attention' : 'active';
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -544,6 +548,7 @@ function scheduleActionAvailability(schedule: Schedule, sources: ScheduleSources
 function stateLabel(schedule: Schedule): string {
   const state = scheduleState(schedule);
   if (state === 'attention') {
+    if (schedule.lastDispatchStatus === 'deferred') return 'Waiting for provider';
     return 'Needs attention';
   }
   return state === 'active' ? 'Active' : 'Paused';
@@ -1613,6 +1618,12 @@ function ScheduleDetailPage({
                 <dt>Last Dispatch Error</dt>
                 <dd>{displayValue(schedule.lastDispatchError)}</dd>
               </div>
+              {schedule.providerReadinessWait?.waiting && (
+                <div>
+                  <dt>Deferred occurrences</dt>
+                  <dd>{schedule.providerReadinessWait.count} since {schedule.providerReadinessWait.since}</dd>
+                </div>
+              )}
             </dl>
           )}
         </section>
