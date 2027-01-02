@@ -5512,6 +5512,7 @@ function WorkflowStartPageContent({
   // workspaceSource accessMode "anonymous"); off means the default connection.
   const [anonymousRead, setAnonymousRead] = useState(false);
   const [produceReport, setProduceReport] = useState(false);
+  const [produceReview, setProduceReview] = useState(false);
   const [priority, setPriority] = useState(DEFAULT_PRIORITY);
   const [maxAttempts, setMaxAttempts] = useState(DEFAULT_MAX_ATTEMPTS);
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>(() => {
@@ -6445,6 +6446,7 @@ function WorkflowStartPageContent({
     }
     setAnonymousRead(isAnonymousWorkspace(draft.workspace));
     setProduceReport(draft.reportOutputEnabled);
+    setProduceReview(Boolean(draft.reviewOutputEnabled));
     const reconstructedSteps = createStepStateEntriesFromTemporalDraft(draft);
     setSteps(reconstructedSteps);
     // Inherited Omnigent execution targeting is Advanced-gated, so reveal
@@ -6585,6 +6587,7 @@ function WorkflowStartPageContent({
       setAppliedTemplates(submitted.appliedTemplates);
       setAppliedTemplateFeatureRequest("");
       setProduceReport(submitted.reportOutputEnabled);
+      setProduceReview(Boolean(submitted.reviewOutputEnabled));
       setAnonymousRead(isAnonymousWorkspace(submitted.workspace));
       setPriority(Number(request.priority));
       setMaxAttempts(Number(request.maxAttempts));
@@ -10871,6 +10874,7 @@ function WorkflowStartPageContent({
       publish: {
         ...effectiveWorkflowPublish,
       },
+      ...(produceReview || pageMode.mode !== "create" ? { reviewOutput: produceReview } : {}),
       ...(produceReport || pageMode.mode !== "create"
         ? {
             reportOutput: {
@@ -10991,6 +10995,7 @@ function WorkflowStartPageContent({
             ? { omnigent: { launchPolicyRef: submittedOmnigentLaunchPolicyRef } }
             : {}),
         publishMode: effectivePublishMode,
+        ...(produceReview || pageMode.mode !== "create" ? { reviewOutput: produceReview } : {}),
         ...(produceReport || pageMode.mode !== "create"
           ? {
               reportOutput: {
@@ -11196,6 +11201,7 @@ function WorkflowStartPageContent({
           effectivePublishMode !== rerunDraftEffectivePublishMode ||
           currentPublishModeSelection !== rerunDraftPublishModeSelection ||
           produceReport !== Boolean(rerunDraft.reportOutputEnabled) ||
+          produceReview !== Boolean(rerunDraft.reviewOutputEnabled) ||
           objectiveInstructionsForSubmit !==
             String(rerunDraft.taskInstructions || "").trim() ||
           JSON.stringify(
@@ -13536,6 +13542,22 @@ function WorkflowStartPageContent({
               onChange={(event) => setProduceReport(event.target.checked)}
             />
             Produce a report artifact
+          </label>
+        </CreateOptionDisclosure>
+        <CreateOptionDisclosure
+          id="review-output"
+          label="Review output"
+          summary={produceReview ? "Required" : "Not requested"}
+          defaultOpen={produceReview}
+        >
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={produceReview}
+              aria-label="Submit review set"
+              onChange={(event) => setProduceReview(event.target.checked)}
+            />
+            Require an ordered review set of files
           </label>
         </CreateOptionDisclosure>
         </section>

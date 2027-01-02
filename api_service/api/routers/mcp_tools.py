@@ -41,7 +41,11 @@ from moonmind.mcp.skills_on_demand_registry import (
     SkillsOnDemandToolExecutionContext,
     SkillsOnDemandToolRegistry,
 )
+from api_service.services.review_sets import ReviewSubmissionDenied, submit_review_set
+from moonmind.workflows.review_sets import ReviewSetInput, ReviewSubmissionError
+from pydantic import ValidationError
 from moonmind.mcp.tool_registry import (
+    ToolMetadata,
     ToolArgumentsValidationError,
     ToolCallRequest,
     ToolCallResponse,
@@ -245,7 +249,7 @@ def _caller_principal(caller: OperatorAdmission) -> str:
 def _visible_tools(tools: list[Any], caller: McpCaller) -> list[Any]:
     if isinstance(caller, McpToolCapability):
         return [tool for tool in tools if caller.allows_tool(tool.name)]
-    return tools
+    return [tool for tool in tools if tool.name != "review.submit"]
 
 
 def _list_container_job_tools() -> list[Any]:
@@ -263,7 +267,10 @@ def _list_registered_tools() -> list[Any]:
     )
     if _jira_registry is not None:
         tools = tools + _jira_registry.list_tools()
-    return tools
+    return tools + [ToolMetadata(
+        name="review.submit", description="Submit one ordered requested review set from your workspace.",
+        input_schema=ReviewSetInput.model_json_schema(by_alias=True),
+    )]
 
 
 def _list_streamable_callable_tools() -> list[Any]:
@@ -274,7 +281,10 @@ def _list_streamable_callable_tools() -> list[Any]:
     )
     if _jira_registry is not None:
         tools = tools + _jira_registry.list_tools()
-    return tools
+    return tools + [ToolMetadata(
+        name="review.submit", description="Submit one ordered requested review set from your workspace.",
+        input_schema=ReviewSetInput.model_json_schema(by_alias=True),
+    )]
 
 
 async def _dispatch_container_job_tool(
@@ -353,6 +363,19 @@ async def _dispatch_tool_call(
             temporal=temporal,
             operator=caller,
         )
+    if payload.tool == "review.submit":
+        if not isinstance(caller, McpToolCapability):
+            raise HTTPException(status_code=403, detail="scoped review capability required")
+        if session is None:
+            raise HTTPException(status_code=503, detail="review submission unavailable")
+        try:
+            return await submit_review_set(session, caller, ReviewSetInput.model_validate(payload.arguments))
+        except ReviewSubmissionDenied as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValidationError as exc:
+            raise ToolArgumentsValidationError(payload.tool, "invalid review set arguments") from exc
+        except ReviewSubmissionError as exc:
+            raise ToolArgumentsValidationError(payload.tool, str(exc)) from exc
     if _execution_tool_registry.has_tool(payload.tool):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

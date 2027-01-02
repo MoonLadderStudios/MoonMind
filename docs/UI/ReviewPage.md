@@ -3,7 +3,7 @@
 Owners: MoonMind Engineering
 Canonical for: the Review page, project libraries, review sets, viewers and decisions
 
-This is a proposed design. The running dashboard has no Review page, and no run submits review sets yet.
+The review page, library and decisions remain proposed. A workflow can opt in to required review output at creation, including a schedule, and use the lease-scoped native agent submission tool. A successful workflow returns review set references; the run does not pause. Files are bounded at 32 MiB each and 128 MiB per set, with at most 32 ordered items and 32 sets per run. The original bytes and an optional viewer-compatible copy are stored separately. Review items use normal artifact retention and the ordered review-set metadata uses long retention. An optional previous set reference currently names a completed set in the same authorized run; cross-run review continuation belongs to the later decision/continuation work. Native file reads require an explicit upstream workspace-scope acknowledgement and cannot fall back to owner reach.
 
 ## 1. Purpose
 
@@ -183,8 +183,8 @@ An approval keeps every picked item, its viewable copy, and the set's history fo
 
 | Need | Today |
 | --- | --- |
-| Larger files | Files captured from an agent's workspace are limited to 10 MiB each and 256 MiB per capture. |
-| File types | A workspace manifest can infer a type from the filename while the stored artifact carries only `application/octet-stream`. Viewers need a verified type. |
+| Larger files | Review submission supports 32 MiB per file and 128 MiB per set, below follow-up workspace input limits. Ordinary workspace capture retains its separate 10 MiB per-file and 256 MiB per-capture limits. |
+| File types | Review submission stores verified kind-compatible media types and separate originals/viewable copies. Ordinary capture still uses `application/octet-stream`; the actual browser viewers remain to be built. |
 | Skipping within audio | Downloads from object storage ignore byte ranges and send the whole file. |
 | Inline viewing | Only plain text, JSON, and common image types open inline. |
 | Keeping approved files | Standard files expire after 30 days by default. A file has a single pin, which only MoonMind's own components can set and which replaces the one before it, so a pin cannot stand for an approval. |

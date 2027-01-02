@@ -2399,6 +2399,15 @@ class RecurringWorkflowsService:
 
         normalized = _normalize_target(_json_object(target, field_name="target"))
         parameters = normalized["initialParameters"]
+        review_sources = [parameters] + [
+            parameters[key] for key in ("task", "workflow")
+            if isinstance(parameters.get(key), Mapping)
+        ]
+        review_flags = [source["reviewOutput"] for source in review_sources if "reviewOutput" in source]
+        if any(type(flag) is not bool for flag in review_flags) or len(set(review_flags)) > 1:
+            raise RecurringWorkflowValidationError("reviewOutput must be a consistent boolean")
+        if review_flags:
+            parameters["reviewOutput"] = review_flags[0]
         from moonmind.workflows.skills.github_dispatch import admit_schedule_dispatch
 
         try:

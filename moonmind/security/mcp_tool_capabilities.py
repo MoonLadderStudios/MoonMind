@@ -23,7 +23,10 @@ _VERSION = 1
 
 JIRA_TOOLS_PURPOSE = "jira"
 # Purpose (the matching authored required capability) -> tool-name prefix.
-MCP_TOOL_PURPOSE_PREFIXES: dict[str, str] = {JIRA_TOOLS_PURPOSE: "jira."}
+REVIEW_TOOLS_PURPOSE = "review"
+MCP_TOOL_PURPOSE_PREFIXES: dict[str, str] = {
+    JIRA_TOOLS_PURPOSE: "jira.", REVIEW_TOOLS_PURPOSE: "review.",
+}
 McpToolSourceKind = Literal["managed_process", "managed_session", "omnigent"]
 _SOURCE_KINDS = frozenset({"managed_process", "managed_session", "omnigent"})
 

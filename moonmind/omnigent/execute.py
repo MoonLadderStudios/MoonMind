@@ -1061,6 +1061,11 @@ async def _build_omnigent_first_message(
         text = "\n\n".join(parts)
 
     parameters = request.parameters if isinstance(request.parameters, dict) else {}
+    if parameters.get("reviewOutput") is True:
+        from moonmind.workflows.review_sets import REVIEW_INSTRUCTIONS
+
+        if REVIEW_INSTRUCTIONS.strip() not in text:
+            text += REVIEW_INSTRUCTIONS
     omnigent = parameters.get("omnigent")
     profile_authorization = (
         omnigent.get("_moonmindProfileAuthorization")

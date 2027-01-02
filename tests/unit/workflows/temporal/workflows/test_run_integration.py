@@ -11060,3 +11060,33 @@ async def test_issue_handoff_accepts_same_repository_alias_on_landed_target(
     execute.assert_not_awaited()
     assert gate == original_gate
     assert owner._assessment_context["assessmentVerdict"] == "PARTIALLY_IMPLEMENTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested,patched,refs,expected_error", [
+    (False, True, [], None),
+    (True, False, [], None),
+    (True, True, [], "Review output requested but no complete review set was submitted"),
+    (True, True, ["art_saved"], None),
+])
+async def test_required_review_output_uses_authoritative_store(
+    mock_run_workflow, monkeypatch, requested, patched, refs, expected_error,
+):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(run_workflow_module.workflow, "patched", lambda _id: patched)
+    execute = AsyncMock(return_value=refs)
+    monkeypatch.setattr(run_workflow_module.workflow, "execute_activity", execute)
+    # A successful report or agent-claimed reference is not authoritative.
+    mock_run_workflow._report_created = True
+    result, error = await mock_run_workflow._verify_required_review_output({
+        "reviewOutput": requested, "reviewSetRefs": ["art_untrusted"],
+    })
+    assert error == expected_error
+    if requested and patched:
+        execute.assert_awaited_once()
+        assert execute.call_args.args[0] == "artifact.review_set_refs"
+        assert result == refs
+    else:
+        execute.assert_not_awaited()
+        assert result == []

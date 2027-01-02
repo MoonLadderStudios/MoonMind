@@ -629,6 +629,7 @@ def _derive_retention(
         "report.appendix",
         "report.findings_index",
         "report.export",
+        "review.set",
     }:
         return db_models.TemporalArtifactRetentionClass.LONG
     if link in {"report.structured", "report.evidence"}:
@@ -5321,6 +5322,7 @@ class TemporalArtifactService:
         redaction_level: db_models.TemporalArtifactRedactionLevel = db_models.TemporalArtifactRedactionLevel.NONE,
         content_addressed_scope: str | None = None,
         retention_days: int | None = None,
+        trusted_review_submission: bool = False,
     ) -> tuple[db_models.TemporalArtifact, ArtifactUploadDescriptor]:
         now = datetime.now(UTC)
         try:
@@ -5364,6 +5366,8 @@ class TemporalArtifactService:
                 raise TemporalArtifactValidationError("size_bytes must be non-negative")
 
         execution_ref = self._coerce_execution_ref(link)
+        if execution_ref and execution_ref.link_type in {"review.set", "review.item"} and not trusted_review_submission:
+            raise TemporalArtifactAuthorizationError("review artifacts require scoped submission")
         if (
             execution_ref is not None
             and execution_ref.link_type in _RESERVED_READ_LINK_TYPES
@@ -7391,6 +7395,8 @@ class TemporalArtifactService:
         # between this read and the link's foreign-key check.
         artifact = await self._repository.get_artifact_for_update(artifact_id)
         coerced_execution_ref = self._coerce_execution_ref(execution_ref)
+        if coerced_execution_ref.link_type in {"review.set", "review.item"}:
+            raise TemporalArtifactAuthorizationError("review artifacts require scoped submission")
         if coerced_execution_ref.link_type in _RESERVED_READ_LINK_TYPES:
             raise TemporalArtifactAuthorizationError(
                 "read grants require trusted input admission"
@@ -9035,6 +9041,25 @@ class TemporalArtifactActivities:
 
     def __init__(self, service: TemporalArtifactService) -> None:
         self._service = service
+
+    async def artifact_review_set_refs(self, _request: Mapping[str, Any] | None = None) -> list[str]:
+        """Read only completed review sets linked to the Activity's own run."""
+        from temporalio import activity
+        from moonmind.workflows.review_sets import REVIEW_SET_LINK
+
+        info = activity.info()
+        rows = await self._service.list_for_execution(
+            namespace=info.workflow_namespace,
+            workflow_id=info.workflow_id,
+            run_id=info.workflow_run_id,
+            link_type=REVIEW_SET_LINK,
+            access=ArtifactAccessContext.for_activity(),
+        )
+        return [
+            row.artifact_id for row in rows
+            if row.status is db_models.TemporalArtifactStatus.COMPLETE
+            and (row.metadata_json or {}).get("reviewSubmissionId")
+        ]
 
     async def publication_recovery_persist_result(
         self, request: Mapping[str, Any] | None = None

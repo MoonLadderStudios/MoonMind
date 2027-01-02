@@ -582,6 +582,20 @@ async def test_first_message_includes_terminal_continuation_authority(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_review_contract_reaches_actual_native_first_message(enabled):
+    request = _request()
+    request.parameters = {"reviewOutput": enabled}
+    message = await _build_omnigent_first_message(
+        request=request, prompt={"text": "Make concepts"}, artifact_gateway=None,
+    )
+    text = _first_message_text(message)
+    assert "Make concepts" in text
+    assert ("review.submit" in text) is enabled
+    assert ("MOONMIND_REVIEW_TOOLS_BEARER_TOKEN_FILE" in text) is enabled
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("attempt", [1, 3])
 @pytest.mark.parametrize(
     "prompt",

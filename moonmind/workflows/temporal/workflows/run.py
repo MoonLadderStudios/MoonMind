@@ -499,6 +499,7 @@ class RunWorkflowOutput(_RunWorkflowOutputBase, total=False):
     headSha: str
     executionOutcome: dict[str, Any]
     finalizationOutcome: dict[str, Any]
+    reviewSetRefs: list[str]
 
 
 USER_WORKFLOW_NAME = "MoonMind.UserWorkflow"
@@ -12827,6 +12828,16 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 finalizing_status = "failed"
                 finalizing_error = continuation_message
 
+        review_set_refs: list[str] = []
+        if not publish_failure and not continuation_failure:
+            review_set_refs, review_error = await self._verify_required_review_output(parameters)
+            if review_error:
+                publish_failure = True
+                output_status = "failed"
+                output_message = review_error
+                finalizing_status = "failed"
+                finalizing_error = review_error
+
         await self._run_finalizing_stage(
             parameters=parameters, status=finalizing_status, error=finalizing_error
         )
@@ -12882,6 +12893,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "status": output_status,
             "message": output_message,
         }
+        if review_set_refs:
+            output["reviewSetRefs"] = review_set_refs
         if workflow.patched(RUN_DURABLE_FINALIZATION_OUTCOME_PATCH):
             for row in reversed(self._step_ledger_rows):
                 execution_outcome = row.get("executionOutcome")
@@ -25060,6 +25073,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             parameters["metadata"] = self._json_mapping(
                 raw_metadata, path=f"node[{node_id}].metadata"
             )
+        if (
+            (workflow_parameters or {}).get("reviewOutput") is True
+            and self._workflow_patch_enabled("run-required-review-set-v1")
+        ):
+            parameters["reviewOutput"] = True
         raw_report_output = (
             node_inputs.get("reportOutput")
             or node_inputs.get("report_output")
@@ -27626,6 +27644,23 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._get_logger().warning(
                 "Issue blocker finalization remains pending: %s", exc
             )
+
+    async def _verify_required_review_output(self, parameters: Mapping[str, Any]) -> tuple[list[str], str | None]:
+        """Only the authoritative artifact store can attest review completion."""
+        if parameters.get("reviewOutput") is not True or not workflow.patched("run-required-review-set-v1"):
+            return [], None
+        try:
+            route = DEFAULT_ACTIVITY_CATALOG.resolve_activity("artifact.review_set_refs")
+            refs = await workflow.execute_activity(
+                route.activity_type, {}, **self._execute_kwargs_for_route(route)
+            )
+        except exceptions.ActivityError:
+            return [], "Review set verification unavailable"
+        if not isinstance(refs, list) or not all(isinstance(ref, str) and ref.startswith("art_") for ref in refs):
+            return [], "Review set verification unavailable"
+        if not refs:
+            return [], "Review output requested but no complete review set was submitted"
+        return refs, None
 
     async def _run_finalizing_stage(
         self, *, parameters: dict[str, Any], status: str, error: Optional[str] = None
