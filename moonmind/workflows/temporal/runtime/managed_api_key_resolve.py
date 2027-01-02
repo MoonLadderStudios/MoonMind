@@ -776,23 +776,49 @@ async def workflow_github_tool_token(
             return None
         workflow_id = info.workflow_id
 
+    from moonmind.omnigent.harness_platform.failures import HarnessPlatformFailure
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactUnavailableError
+
     actions = operations or ("read",)
-    try:
-        api_base, acquired = await acquire_admitted_repository_use(
-            workflow_id, repository=repository, operation=actions[0],
-            expected_api_base="https://api.github.com", github_tool_operations=actions,
-            claim_namespace=claim_namespace,
-        )
-        if api_base is None:
-            return None
-        if acquired is None:
-            return "", "This workflow has no authenticated GitHub tool access."
+    authority_failed = False
+    # Retry acquisition only, before the caller performs any GitHub effect.
+    # Like claim comment confirmation, use a small bounded read budget.
+    for attempt in range(3):
         try:
-            return acquired.credential.use_now(bytes).decode(), None
-        finally:
-            acquired.credential.clear()
-    except Exception as exc:
-        return "", f"Workflow GitHub connection unavailable: {redact_sensitive_text(str(exc))}"
+            api_base, acquired = await acquire_admitted_repository_use(
+                workflow_id, repository=repository, operation=actions[0],
+                expected_api_base="https://api.github.com", github_tool_operations=actions,
+                claim_namespace=claim_namespace,
+            )
+            if api_base is None:
+                if authority_failed:
+                    return "", "Workflow GitHub binding could not be confirmed after an authority failure."
+                return None
+            if acquired is None:
+                return "", "This workflow has no authenticated GitHub tool access."
+            try:
+                return acquired.credential.use_now(bytes).decode(), None
+            finally:
+                acquired.credential.clear()
+        except TemporalArtifactUnavailableError as exc:
+            # An unavailable authority is different from denial, missing
+            # bytes, storage failure, or a GitHub HTTP response. Keep the
+            # typed operation and cause class across the safe text boundary
+            # so the existing closed-owner recovery can preserve the budget.
+            cause_type = type(exc.__cause__).__name__ if exc.__cause__ else "unknown"
+            error = f"{exc.code} ({exc.operation}; cause={cause_type})"
+            if exc.dependency != "authority":
+                return "", f"Workflow GitHub connection unavailable: {error}"
+            authority_failed = True
+            if attempt == 2:
+                return "", (
+                    f"{HarnessPlatformFailure.OMNIGENT_EXTERNAL_SERVICE_UNAVAILABLE.value}: "
+                    f"Workflow GitHub connection unavailable: {error}"
+                )
+            await asyncio.sleep(attempt + 1)
+        except Exception as exc:
+            return "", f"Workflow GitHub connection unavailable: {redact_sensitive_text(str(exc))}"
+    raise AssertionError("Unreachable GitHub authority retry")
 
 
 class AdmittedGitRead(NamedTuple):
