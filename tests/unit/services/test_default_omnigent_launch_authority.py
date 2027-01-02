@@ -203,7 +203,7 @@ async def session(tmp_path, monkeypatch: pytest.MonkeyPatch):
     await engine.dispose()
 
 
-def _publish_opencode_catalog_authority(monkeypatch: pytest.MonkeyPatch):
+def _publish_opencode_catalog_authority(monkeypatch: pytest.MonkeyPatch, *, include_codex: bool = False):
     """Publish the exact authority that makes ``opencode-native`` launchable."""
 
     from moonmind.omnigent.bootstrap import store
@@ -250,10 +250,24 @@ def _publish_opencode_catalog_authority(monkeypatch: pytest.MonkeyPatch):
                     "digest": "sha256:" + "3" * 64,
                 },
                 "capabilities": {"integrationMode": "native-server"},
-            }
+            },
+            *([{
+                "id": "codex-native",
+                "label": "Codex",
+                "implementation": {
+                    "sourceKind": "core",
+                    "package": "omnigent",
+                    "version": "0.12.0",
+                    "digest": "sha256:" + "6" * 64,
+                },
+                "capabilities": {
+                    "integrationMode": "native-server",
+                    "authModel": "own-auth",
+                },
+            }] if include_codex else []),
         ],
     )
-    harness = snapshot.harnesses[0]
+    harness = next(row for row in snapshot.harnesses if row.id == "opencode-native")
     trust = classify_harness_trust(
         harnessId=harness.id,
         implementation=harness.implementation,
@@ -263,13 +277,15 @@ def _publish_opencode_catalog_authority(monkeypatch: pytest.MonkeyPatch):
 
 
 async def _seed_default_deployment(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, *, include_codex: bool = False
 ) -> None:
     """Reproduce the default deployment's startup authority in dependency order."""
 
     from api_service.services.provider_profile_seeding import seed_provider_profiles
 
-    snapshot, harness, trust = _publish_opencode_catalog_authority(monkeypatch)
+    snapshot, harness, trust = _publish_opencode_catalog_authority(
+        monkeypatch, include_codex=include_codex
+    )
 
     # Provider defaults are seeded before the first Omnigent reconciliation.
     seeded = await seed_provider_profiles()
@@ -296,6 +312,14 @@ async def _seed_default_deployment(
             trust_state="core_trusted",
         )
     )
+    if include_codex:
+        codex = next(row for row in snapshot.harnesses if row.id == "codex-native")
+        session.add(OmnigentHarnessTrustRecord(
+            implementation_ref=codex.implementation.implementation_ref(),
+            harness_id=codex.id,
+            catalog_ref=snapshot.catalogRef,
+            trust_state="core_trusted",
+        ))
     await session.commit()
 
     await synchronize_upstream_inventory(
