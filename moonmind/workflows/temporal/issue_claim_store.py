@@ -127,6 +127,17 @@ class IssueClaimStore:
             ).scalar_one_or_none()
             return ClaimReceipt.from_row(row) if row else None
 
+    async def released_verification_for_issue(self, repository: str, issue_number: int) -> list[ClaimReceipt]:
+        """Find local, positively released verification subjects (never infer remote stop)."""
+        async with self.sessions() as session:
+            rows = (await session.execute(select(GitHubIssueClaim).where(
+                GitHubIssueClaim.repository == repository.casefold(),
+                GitHubIssueClaim.issue_number == issue_number,
+                GitHubIssueClaim.released.is_(True),
+            ).order_by(GitHubIssueClaim.created_at.desc(), GitHubIssueClaim.owner.desc()).limit(32))).scalars().all()
+        return [ClaimReceipt.from_row(row) for row in rows
+                if (row.finalization_json or {}).get("merged_verification_subject")]
+
     async def pending_publication_for_issue(self, repository: str, issue_number: int) -> ClaimReceipt | None:
         """A saved review handoff remains pending even when its lease expires."""
         async with self.sessions() as session:
@@ -261,7 +272,7 @@ class IssueClaimStore:
         publication_gap: dict[str, Any] | None = None,
     ) -> None:
         """Pin terminal intent, plan, confirmed observation, and released result."""
-        if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent"}:
+        if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent", "merged_verification_subject"}:
             raise ValueError("Unknown claim finalization phase")
         async with self.locked(owner) as row:
             receipts = dict(row.finalization_json or {})
@@ -324,6 +335,7 @@ class IssueClaimStore:
         attempt_id: str,
         actor_id: str,
         comment_body: str,
+        verification_subject: Mapping[str, Any] | None = None,
     ) -> ClaimReceipt:
         async with self.sessions() as session:
             row = GitHubIssueClaim(
@@ -334,6 +346,7 @@ class IssueClaimStore:
                 actor_id=actor_id,
                 comment_body=comment_body,
                 confirmed=False,
+                **({"finalization_json": {"verification_input": dict(verification_subject)}} if verification_subject else {}),
             )
             session.add(row)
             try:

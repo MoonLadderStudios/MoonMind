@@ -1574,3 +1574,133 @@ async def test_accepted_review_candidate_preserves_only_exact_clean_saved_head(j
     else:
         with pytest.raises(ValueError, match="runtime_cleanup_pending|saved_work_requires_recovery"):
             await call
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, "not_merged", "open_review", "no_gap", "wrong_target", "successor", "running_child", "missing_history", "retry_again", "retry_changed", "retry_live", "retry_budget"])
+async def test_completed_verification_blocked_owner_records_exact_pending_candidate(
+    journey, monkeypatch, fault
+):
+    """A merged verification gap isn't a live PR review or a fresh retry."""
+    from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
+
+    state, service, sessions = journey
+    store = IssueClaimStore(sessions)
+    owner = "default/merged-verification-owner"
+    await _announce(service, owner)
+    prior = await store.get(owner)
+    head, merge, target = ("a" * 40, "b" * 40, "c" * 40)
+    review = replace(
+        parse_attempt_comment(prior.comment_body).handoff,
+        activity="awaiting-review",
+        outcome="implemented",
+        next_action="continue_review",
+        pr_url="https://github.com/example/repo/pull/7",
+        pr_head=head,
+        pr_base="main",
+    )
+    await publish_claim_comment(store, prior, service, render_attempt_comment(review))
+    state["labels"] = ["status: code-review", "enhancement"]
+    original = state["comments"][0]["body"]
+    if fault == "successor":
+        state["comments"].append({
+            "id": 999, "user": {"id": 123, "login": "fixture-owner"},
+            "body": render_attempt_comment(replace(review, attempt_id="another-attempt",
+                activity="released", writers_stopped=True)),
+        })
+    pr = {
+        "number": 7, "state": "open" if fault == "open_review" else "closed",
+        "merged": fault != "not_merged" and fault != "open_review",
+        "merge_commit_sha": merge, "head": {"sha": head},
+        "base": {"ref": "main", "repo": {"full_name": "example/repo"}},
+    }
+    monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value=pr))
+    monkeypatch.setattr(service, "read_repository_target", AsyncMock(return_value={
+        "ref": "refs/heads/other" if fault == "wrong_target" else "refs/heads/main",
+        "revision": target,
+    }))
+    monkeypatch.setattr(service, "commit_is_ancestor", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure",
+        AsyncMock(return_value=None if fault == "no_gap" else "- Verify target rendering"))
+    described = _closed(WorkflowExecutionStatus.COMPLETED, "MoonMind.UserWorkflow", "done-run")
+    described.memo = AsyncMock(return_value={"objectiveOutcome": "verification_blocked"})
+    handle = SimpleNamespace(
+        describe=AsyncMock(return_value=described),
+        fetch_history_events=lambda **kwargs: history_events([]),
+    )
+    client = SimpleNamespace(get_workflow_handle=lambda *args, **kwargs: handle)
+    if fault in {"running_child", "missing_history"}:
+        monkeypatch.setattr(recovery, "_closed_execution_tree", AsyncMock(
+            side_effect=ValueError("owner_or_child_running" if fault == "running_child" else "history_scan_incomplete")))
+
+    result = await recovery.reconcile_local_claims(
+        state={}, store=store, service=service, client_factory=AsyncMock(return_value=client)
+    )
+    if fault is None or fault.startswith("retry_"):
+        assert result["released"] == 1, result
+        assert set(state["labels"]) == {"status: recovery-needed", "enhancement"}
+        released = parse_attempt_comment(state["comments"][0]["body"]).handoff
+        assert released.activity == "released" and released.next_action == "verify"
+        assert released.outcome == "implemented"
+        assert released.retry_remaining == review.retry_remaining
+        candidate = (await store.get(owner)).finalization_json["merged_verification_subject"]
+        assert candidate["attemptId"] == review.attempt_id
+        assert candidate["mergeSha"] == merge
+        assert candidate["headSha"] == head
+        assert candidate["remainingRequirements"] == ["Verify target rendering"]
+        # The normal automatic search consumes the locally proven released
+        # continuation, without relying on authored flags or another scheduler.
+        brief = await tools.load_github_issue_preset_brief(
+            {"repository": "example/repo", "issueSearch": ""},
+            {"execution_owner": "default/verification-successor"},
+            github_service_factory=lambda: service,
+        )
+        assert brief.status == "COMPLETED" and brief.completion_disposition != "idle", brief.outputs
+        assert brief.outputs["mergedVerificationSubject"] == candidate
+        successor = await store.get("default/verification-successor")
+        assert successor.finalization_json["verification_input"] == candidate
+        assert parse_attempt_comment(successor.comment_body).handoff.next_action == "verify"
+        assert parse_attempt_comment(successor.comment_body).handoff.predecessor_attempt_id == review.attempt_id
+        assert "status: in-progress" in state["labels"]
+        assert "status: recovery-needed" not in state["labels"]
+        if fault and fault.startswith("retry_"):
+            described.status = WorkflowExecutionStatus.FAILED
+            if fault == "retry_changed":
+                pr["merge_commit_sha"] = "d" * 40
+            if fault == "retry_live":
+                described.status = WorkflowExecutionStatus.RUNNING
+            retry = await recovery.reconcile_local_claims(
+                state={}, store=store, service=service, client_factory=AsyncMock(return_value=client)
+            )
+            if fault in {"retry_changed", "retry_live"}:
+                assert retry["released"] == 0
+                assert "status: in-progress" in state["labels"]
+                return
+            assert retry["released"] == 1, retry
+            continued = (await store.get(successor.owner)).finalization_json["merged_verification_subject"]
+            assert continued["sourceAttemptId"] == candidate["attemptId"]
+            assert continued["attemptId"] == successor.attempt_id
+            assert continued["mergeSha"] == candidate["mergeSha"]
+            assert continued["remainingRequirements"] == candidate["remainingRequirements"]
+            third = await tools.load_github_issue_preset_brief(
+                {"repository": "example/repo", "issueSearch": ""},
+                {"execution_owner": "default/verification-third"},
+                github_service_factory=lambda: service,
+            )
+            assert third.outputs["mergedVerificationSubject"] == continued, third.outputs
+            if fault == "retry_budget":
+                retry = await recovery.reconcile_local_claims(
+                    state={}, store=store, service=service, client_factory=AsyncMock(return_value=client)
+                )
+                assert retry["released"] == 1, retry
+                fourth = await tools.load_github_issue_preset_brief(
+                    {"repository": "example/repo", "issueSearch": ""},
+                    {"execution_owner": "default/verification-fourth"},
+                    github_service_factory=lambda: service,
+                )
+                assert fourth.completion_disposition == "idle", fourth.outputs
+                assert not await store.get("default/verification-fourth")
+    else:
+        assert state["labels"] == ["status: code-review", "enhancement"]
+        assert state["comments"][0]["body"] == original
+        assert result["released"] == 0
+        assert "merged_verification_subject" not in ((await store.get(owner)).finalization_json or {})

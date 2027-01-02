@@ -1083,18 +1083,19 @@ async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "provider,current,confirmed",
+    "provider,current,confirmed,verification_only",
     [
-        ("github", True, True),
-        ("jira", True, True),
-        ("jira", True, False),
-        ("github", False, True),
-        ("jira", False, True),
+        ("github", True, True, False),
+        ("github", True, True, True),
+        ("jira", True, True, False),
+        ("jira", True, False, False),
+        ("github", False, True, False),
+        ("jira", False, True, False),
     ],
-    ids=["github", "jira", "unconfirmed-jira", "retained-github", "retained-jira"],
+    ids=["github", "merged-verification-only", "jira", "unconfirmed-jira", "retained-github", "retained-jira"],
 )
 async def test_verified_issue_on_target_finishes_without_a_pr(
-    mock_run_workflow, monkeypatch, unverified_publication_gate, provider, current, confirmed,
+    mock_run_workflow, monkeypatch, unverified_publication_gate, provider, current, confirmed, verification_only,
 ):
     """The trusted status tool confirms landing even without a publisher step."""
     from moonmind.workflows.skills.tool_definitions import default_registry_tool_payload
@@ -1105,6 +1106,17 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
         "assessmentVerdict": "FULLY_IMPLEMENTED",
         "assessmentArtifactRef": "art_assessment",
     }
+    if verification_only:
+        owner._assessment_context["assessmentVerdict"] = "PARTIALLY_IMPLEMENTED"
+        owner._record_trusted_issue_context({
+            "trustedSource": "moonmind.github.get_issue",
+            "issueRef": "org/repo#7",
+            "mergedVerificationSubject": {
+                "prUrl": "https://github.com/org/repo/pull/7",
+                "mergeSha": "b" * 40,
+                "remainingRequirements": ["Verify AC-2"],
+            },
+        })
     gate = unverified_publication_gate
     binding = gate["validatedRefs"]["acceptance"]
     binding["completionTarget"].update(revision="abc", contentDigest="git-tree:abc")
@@ -1133,6 +1145,7 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
                 "instructions": "Verify the issue.",
                 "repositoryOperation": "read",
                 "selectedSkill": "moonspec-verify",
+                **({"annotations": {"requiresAssessmentVerdict": "FULLY_IMPLEMENTED"}} if verification_only else {}),
             },
         },
         _openclaw_node("publish", issueImplementRole="pull-request-handoff"),
@@ -1151,6 +1164,8 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
     calls = []
 
     async def activity(name, payload, **kwargs):
+        if name == "github_issue.renew_claim" and verification_only:
+            return {"status": "unclaimed"}
         if name == "artifact.read":
             if _normalize_payload(payload)["artifact_ref"] == _REGISTRY_SNAPSHOT_REF:
                 return json.dumps(registry).encode()
@@ -1168,6 +1183,8 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
         previous = payload["invocation_payload"]["inputs"]["previousOutputs"]
         assert previous["moonSpecVerify"]["verdict"] == "FULLY_IMPLEMENTED"
         assert not previous.get("pullRequestUrl")
+        if verification_only:
+            assert previous["mergedVerificationSubject"]["mergeSha"] == "b" * 40
         if provider == "github":
             if current:
                 # The live check passed before the close. The receipt can

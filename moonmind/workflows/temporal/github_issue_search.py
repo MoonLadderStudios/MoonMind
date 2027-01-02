@@ -940,6 +940,7 @@ async def resolve_issue(
     ]
     | None = None,
     recovery_handoff: Mapping[str, Any] | None = None,
+    resolve_recovery_candidate: Callable[[int], Awaitable[Mapping[str, Any] | None]] | None = None,
     attempt_context: Mapping[str, Any] | None = None,
     pr_identities: Sequence[Mapping[str, Any]] | None = None,
     retry_policy: Mapping[str, Any] | None = None,
@@ -1289,10 +1290,13 @@ async def resolve_issue(
                         lifecycleState=interpret_issue(normalized).settled,
                     )
                     continue
+                candidate_recovery = recovery_handoff
+                if interpret_issue(normalized).settled == SETTLED_RECOVERY_NEEDED and resolve_recovery_candidate:
+                    candidate_recovery = await resolve_recovery_candidate(candidate["number"]) or recovery_handoff
                 if interpret_issue(
                     {"state": "open", "labels": normalized["labels"]}
                 ).settled == SETTLED_RECOVERY_NEEDED and not _recovery_handoff_usable(
-                    recovery_handoff
+                    candidate_recovery
                 ):
                     _record_rejection(
                         counts, candidate["number"], "recovery_handoff_missing"
@@ -1392,10 +1396,12 @@ async def resolve_issue(
                 if current_blockers := await candidate_blockers_for(current):
                     _record_blocked(counts, candidate["number"], current_blockers)
                     continue
+                if interpret_issue(current).settled == SETTLED_RECOVERY_NEEDED and resolve_recovery_candidate:
+                    candidate_recovery = await resolve_recovery_candidate(candidate["number"]) or recovery_handoff
                 if interpret_issue(
                     current
                 ).settled == SETTLED_RECOVERY_NEEDED and not _recovery_handoff_usable(
-                    recovery_handoff
+                    candidate_recovery
                 ):
                     _record_rejection(
                         counts, candidate["number"], "recovery_handoff_missing"
