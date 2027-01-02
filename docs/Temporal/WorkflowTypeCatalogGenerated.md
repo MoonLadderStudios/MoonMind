@@ -135,6 +135,7 @@ with deterministic workflow code, not Temporal Local Activities.
 | `artifact.link` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.publish_report_bundle` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.read` | `artifacts` | `mm.activity.artifacts` |
+| `artifact.review_set_refs` | `artifacts` | `mm.activity.artifacts` |
 | `artifact.write_complete` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.mark_running` | `artifacts` | `mm.activity.artifacts` |
 | `checkpoint_branch.turn.persist_terminal` | `artifacts` | `mm.activity.artifacts` |
