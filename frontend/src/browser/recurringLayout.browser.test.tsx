@@ -184,7 +184,7 @@ describe('Recurring layout and navigation', () => {
     // fallback gear initially points at Providers, then resolves to Skills.
     await waitFor(() => expect(document.querySelector('.settings-gear')?.getAttribute('href')).toBe('/skills'));
     await userEvent.click(page.getByRole('button', { name: 'Toggle navigation menu' }));
-    expect(screen.getAllByRole('link', { name: 'Skills', exact: true })).toHaveLength(1);
+    expect(screen.getAllByRole('link', { name: 'Skills' })).toHaveLength(1);
     await userEvent.click(page.getByRole('link', { name: 'Skills', exact: true }));
     await screen.findByText('Review code');
     expect(screen.queryByRole('navigation', { name: 'Settings navigation' })).toBeNull();
@@ -194,8 +194,8 @@ describe('Recurring layout and navigation', () => {
     expect(primary.getBoundingClientRect().width).toBeCloseTo(workspace.getBoundingClientRect().width, 0);
     await userEvent.click(page.getByRole('button', { name: 'Toggle navigation menu' }));
     expect(screen.getAllByRole('navigation', { name: 'Settings navigation' })).toHaveLength(1);
-    expect(screen.getAllByRole('link', { name: 'Skills', exact: true })).toHaveLength(1);
-    expect(screen.getByRole('link', { name: 'Skills', exact: true }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getAllByRole('link', { name: 'Skills' })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Skills' }).getAttribute('aria-current')).toBe('page');
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   });
 
