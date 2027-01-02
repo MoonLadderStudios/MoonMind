@@ -5257,21 +5257,26 @@ class GitHubService:
         repo: str,
         issue_number: int,
         github_token: str | None = None,
+        admitted_workflow_id: str | None = None,
     ) -> dict[str, Any]:
         """Read one issue; an unreadable issue is unknown, never absent."""
-        token, resolution_error = await self.resolve_github_token(
-            github_token,
-            repo=repo,
-            operations=ISSUE_OPERATIONS,
-        )
-        if not token:
+        if admitted_workflow_id is not None:
+            headers, resolution_error = await self._operation_headers(
+                github_token, repo=repo, admitted_workflow_id=admitted_workflow_id,
+                operation="read", action="read issue prerequisites",
+            )
+        else:
+            token, resolution_error = await self.resolve_github_token(
+                github_token, repo=repo, operations=ISSUE_OPERATIONS,
+            )
+            headers = self._github_headers(token) if token else None
+        if not headers:
             return {
                 "ok": False,
                 "reasonCode": "auth_unavailable",
                 "summary": resolution_error
                 or self._missing_auth_summary("read issues"),
             }
-        headers = self._github_headers(token)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             try:
                 response = await client.get(

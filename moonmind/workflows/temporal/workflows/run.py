@@ -5996,7 +5996,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             if issue_ref not in title:
                 title = f"{title.rstrip()} ({issue_ref})"
             reference = f"Closes {issue_ref}"
-            if (
+            trusted_issue = self._mapping_value(self._trusted_issue_context or {}, "issue")
+            # Be conservative at publication: a completion declaration, even
+            # one currently satisfied, belongs to the fresh closure check.
+            completion_declared = (
+                "completion depends on" in str(trusted_issue.get("body") or "").casefold()
+                and self._workflow_patch_enabled("run-completion-prerequisite-reference-v1")
+            )
+            if completion_declared or (
                 "<!-- moonmind:unverified:start -->" in body
                 and self._workflow_patch_enabled("run-unverified-issue-reference-v1")
             ):

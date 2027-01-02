@@ -95,6 +95,8 @@ async def test_resolver_merged_revision_crosses_parent_and_issue_boundary(
                 }
             elif self.path.startswith(f"/repos/{repo}/issues/{pr_number}/comments?"):
                 body = []
+            elif self.path == f"/repos/{repo}/issues/{fixture['issueNumber']}":
+                body = {"number": fixture["issueNumber"], "body": ""}
             elif self.path.startswith(f"/repos/{repo}/commits/"):
                 body = {
                     "sha": fixture["mergeCommit"],

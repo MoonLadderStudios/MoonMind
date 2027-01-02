@@ -258,7 +258,7 @@ steps:
 
     The pull request title must include {{ inputs.issue_ref }}. The pull request body must include:
     - the issue reference
-    - {% if inputs.issue_provider == "github" %}a standalone `Refs {{ inputs.issue_ref or "<owner/repo#number>" }}` line when required acceptance criteria remain unverified, including criteria disclosed by a passing verifier. In that case avoid all closing directives in the title, body and commit messages, even in negated examples. Use `Closes {{ inputs.issue_ref or "<owner/repo#number>" }}` only when all required criteria are verified. Substitute the selected issue in either line.{% else %}the issue tracker reference required by the configured review transition{% endif %}
+    - {% if inputs.issue_provider == "github" %}a standalone `Refs {{ inputs.issue_ref or "<owner/repo#number>" }}` line when required acceptance criteria remain unverified, including criteria disclosed by a passing verifier, or the issue declares completion-only dependencies. In either case avoid all closing directives in the title, body and commit messages, even in negated examples. Use `Closes {{ inputs.issue_ref or "<owner/repo#number>" }}` only when all required criteria are verified and no completion-only dependency declaration exists. Substitute the selected issue in either line.{% else %}the issue tracker reference required by the configured review transition{% endif %}
     - a summary of the implementation
     - tests run
     - remaining risks
