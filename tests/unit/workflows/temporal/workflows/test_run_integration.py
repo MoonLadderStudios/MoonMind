@@ -335,7 +335,7 @@ async def test_blocked_assessment_terminal_routes_claim_to_durable_finalizer(
         "stepTitle": "github.check_issue_blockers",
         "message": "Required packaged GPU proof is unavailable: image_pull_auth_failed.",
     }
-    subject._record_early_issue_blocker_result(
+    subject._record_issue_blocker_result(
         {
             "assessmentVerdict": verdict,
             "blockedPrerequisite": verdict == "PARTIALLY_IMPLEMENTED",
@@ -372,6 +372,82 @@ async def test_blocked_assessment_terminal_routes_claim_to_durable_finalizer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "confirmed, issue_ref, patched, expect_hold",
+    [
+        (True, "org/repo#42", True, True),
+        (False, "org/repo#42", True, False),
+        (None, "org/repo#42", True, False),
+        (True, "org/repo#24", True, False),
+        (True, "org/repo#42", False, False),
+    ],
+    ids=["open", "unreadable", "legacy-result", "other-issue", "legacy-workflow"],
+)
+async def test_no_change_completion_blocker_survives_fail_fast(
+    mock_run_workflow: MoonMindRunWorkflow, monkeypatch: pytest.MonkeyPatch,
+    confirmed: bool | None, issue_ref: str, patched: bool, expect_hold: bool,
+) -> None:
+    from tests.unit.workflows.temporal.workflows.test_run_deterministic_tool_refs_973 import (
+        _tool_definition_payload,
+    )
+
+    subject = mock_run_workflow
+    subject._trusted_issue_context = {
+        "trustedSource": "moonmind.github.get_issue",
+        "issue": {"repository": "org/repo", "number": 42},
+        "issueClaimLease": {
+            "owner": "default/wf-auto-publish", "attemptId": "att-a5dff863c1b5-9dd5",
+            "repository": "org/repo", "issueNumber": 42,
+        },
+    }
+    name = "github.update_issue_status"
+    requirement = "Prerequisite org/repo#7 must be satisfied before completion."
+    monkeypatch.setattr(subject, "_record_step_execution_manifest", AsyncMock())
+
+    async def execute(activity_type, payload, **kwargs):
+        if activity_type == "artifact.read":
+            if _normalize_payload(payload)["artifact_ref"] == "art:sha256:456":
+                return json.dumps({"skills": [_tool_definition_payload(name)]}).encode()
+            return _mock_plan_payload([{
+                "id": "finish", "tool": {"type": "skill", "name": name},
+                "inputs": {"repository": "org/repo", "issueNumber": 42, "mode": "finalize_after_pr_or_done"},
+            }])
+        assert activity_type == "mm.tool.execute"
+        return {"status": "FAILED", "outputs": {
+            "decision": "blocked", "reasonCode": "completion_prerequisite_pending",
+            "issueRef": issue_ref, "summary": "Declared prerequisites prevent issue completion.",
+            "remainingRequirements": [requirement] if confirmed else ["Prerequisite evidence unavailable."],
+            **({"blockedPrerequisite": confirmed} if confirmed is not None else {}),
+        }}
+
+    monkeypatch.setattr(run_workflow_module.workflow, "execute_activity", execute)
+    enabled = {
+        run_workflow_module.RUN_FAILED_RESULT_BLOCKER_PATCH,
+        run_workflow_module.RUN_FAIL_FAST_STEP_FAILURE_SUMMARY_PATCH,
+    }
+    if patched:
+        enabled.add("run-completion-prerequisite-hold-v1")
+    monkeypatch.setattr(run_workflow_module.workflow, "patched", enabled.__contains__)
+    with pytest.raises(ValueError, match="Declared prerequisites"):
+        await subject._run_execution_stage(parameters={}, plan_ref="plan")
+    calls = []
+    summary = await _finalize_and_capture_summary(
+        monkeypatch, subject, parameters={"publishMode": "none"}, status="failed",
+        error="Declared prerequisites prevent issue completion.", captured_activities=calls,
+    )
+    if not expect_hold:
+        assert not calls
+        return
+    assert len(calls) == 1
+    activity, intent = calls[0]
+    assert activity == "github_issue.finalize_failed_attempt"
+    assert intent["terminalIntent"] is True and intent["executionEvent"] == "blocked"
+    assert intent["remainingRequirements"] == [requirement]
+    assert intent["attemptId"] == "att-a5dff863c1b5-9dd5"
+    assert summary["publishContext"]["objectiveOutcome"] == "verification_blocked"
+
+
+@pytest.mark.asyncio
 async def test_unavailable_assessment_records_original_blocker_before_fail_fast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -392,7 +468,7 @@ async def test_unavailable_assessment_records_original_blocker_before_fail_fast(
         "stepTitle": "github.check_issue_blockers",
         "message": "The assessment could not be read.",
     }
-    subject._record_early_issue_blocker_result(
+    subject._record_issue_blocker_result(
         {
             "decision": "blocked",
             "assessmentArtifactRef": "art_unavailable",
@@ -6271,6 +6347,70 @@ def test_continue_as_new_carries_only_compact_issue_authority(
             )
     else:
         assert restored._trusted_issue_context is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body,writer_patched,reader_patched,reference",
+    [
+        ("Completion depends on #10.", True, True, "Refs"),
+        ("Related work #10.", True, True, "Closes"),
+        ("Completion depends on #10.", False, True, "Refs"),
+        ("Completion depends on #10.", False, False, "Closes"),
+    ],
+)
+async def test_continue_as_new_preserves_issue_pr_closure_policy(
+    mock_run_workflow, monkeypatch, body, writer_patched, reader_patched, reference
+):
+    from moonmind.workflows.temporal.remediation_loop import (
+        RemediationLoopSpec,
+        RemediationLoopState,
+    )
+
+    spec = RemediationLoopSpec.model_validate(_dynamic_loop_spec_payload())
+    run = mock_run_workflow
+    run._remediation_loop_spec = spec
+    run._remediation_loop_state = RemediationLoopState(
+        loopId=spec.loop_id, phase="verification_pending", consumedBudgets={}
+    )
+    run._record_trusted_issue_context({
+        "trustedSource": "moonmind.github.get_issue",
+        "issue": {"repository": "org/repo", "number": 11, "body": body},
+    })
+    run._assessment_context = {"assessmentVerdict": "PARTIALLY_IMPLEMENTED"}
+    run._record_accepted_published_head({
+        "acceptedRepositoryEvidence": {
+            "pushStatus": "pushed", "branch": "work", "headSha": "a" * 40,
+        }
+    })
+    patched = writer_patched
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "patched",
+        lambda key: patched or key != "run-completion-prerequisite-continuation-v1",
+    )
+    # A second continuation has only the first one's compact issue authority.
+    for _ in range(2):
+        carried = run._build_remediation_loop_continue_as_new_input(
+            ordered_nodes=[]
+        )["remediation_loop_continuation"]
+        assert body not in str(carried["trustedIssueContext"])
+        patched = reader_patched
+        run = MoonMindRunWorkflow()
+        run._repo = "org/repo"
+        run._remediation_loop_spec = spec
+        run._remediation_loop_continuation = carried
+        run._restore_remediation_loop_continuation(ordered_nodes=[])
+
+    create = AsyncMock(return_value={"url": "https://github.com/org/repo/pull/12"})
+    monkeypatch.setattr(run_workflow_module.workflow, "execute_activity", create)
+    await run._ensure_issue_implement_pr_before_status(
+        node={"annotations": {"issueImplementRole": "code-review-handoff"}},
+        parameters={"publishMode": "pr", "workflow": {"publish": {"prBody": "Fixes #11"}}},
+    )
+    payload = create.await_args.args[1]
+    assert payload["body"].splitlines()[-1] == f"{reference} org/repo#11"
+    if reference == "Refs":
+        assert "Fixes #11" not in payload["body"]
 
 
 def test_continuation_written_without_a_head_still_restores(

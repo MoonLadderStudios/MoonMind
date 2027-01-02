@@ -2091,7 +2091,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         # keeps the reservation instead of taking the no-work backoff.
         self._issue_claim_work_started_attempt: str | None = None
         self._assessment_context: dict[str, Any] = {}
-        self._early_issue_blocker_assessment: dict[str, Any] | None = None
+        self._issue_blocker_result: dict[str, Any] | None = None
         self._step_ledger_rows: list[dict[str, Any]] = []
         self._step_ledger_by_id: dict[str, dict[str, Any]] = {}
         self._progress_snapshot: dict[str, Any] = {
@@ -4633,6 +4633,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         for field in ("repository", "number", "url", "title")
                         if field in issue
                     }
+                    if (
+                        key == "issue"
+                        and trusted_issue.get("trustedSource") == "moonmind.github.get_issue"
+                        and self._workflow_patch_enabled(self._ISSUE_REFERENCE_CONTINUATION_PATCH)
+                    ):
+                        compact_issue[key]["avoidClosingReference"] = (
+                            self._avoid_closing_issue_reference(issue)
+                        )
             if workflow.patched(RUN_REMEDIATION_ISSUE_LEASE_CONTINUATION_PATCH):
                 lease = trusted_issue.get("issueClaimLease")
                 if isinstance(lease, Mapping):
@@ -6022,6 +6030,22 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             return None
         return f"{repository}#{issue_number}" if issue_number > 0 else None
 
+    _ISSUE_REFERENCE_CONTINUATION_PATCH = "run-completion-prerequisite-continuation-v1"
+
+    def _avoid_closing_issue_reference(self, issue: Mapping[str, Any]) -> bool:
+        # Old continuations discarded the body. Without an explicit decision,
+        # leave closure to the live prerequisite check after merge.
+        if (
+            self._remediation_loop_continuation is not None
+            and "body" not in issue
+            and self._workflow_patch_enabled(self._ISSUE_REFERENCE_CONTINUATION_PATCH)
+        ):
+            return issue.get("avoidClosingReference") is not False
+        return (
+            "completion depends on" in str(issue.get("body") or "").casefold()
+            and self._workflow_patch_enabled("run-completion-prerequisite-reference-v1")
+        )
+
     async def _ensure_issue_implement_pr_before_status(
         self,
         *,
@@ -6101,11 +6125,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             trusted_issue = self._mapping_value(self._trusted_issue_context or {}, "issue")
             # Be conservative at publication: a completion declaration, even
             # one currently satisfied, belongs to the fresh closure check.
-            completion_declared = (
-                "completion depends on" in str(trusted_issue.get("body") or "").casefold()
-                and self._workflow_patch_enabled("run-completion-prerequisite-reference-v1")
-            )
-            if completion_declared or (
+            if self._avoid_closing_issue_reference(trusted_issue) or (
                 "<!-- moonmind:unverified:start -->" in body
                 and self._workflow_patch_enabled("run-unverified-issue-reference-v1")
             ):
@@ -15698,11 +15718,17 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
                         diagnostics_ref = None
                         outputs = self._get_from_result(execution_result, "outputs")
-                        if (
+                        if isinstance(outputs, Mapping) and (
                             tool_name == "github.check_issue_blockers"
-                            and isinstance(outputs, Mapping)
+                            or (
+                                tool_type == "skill"
+                                and tool_name == GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME
+                                and outputs.get("reasonCode") == "completion_prerequisite_pending"
+                                and outputs.get("blockedPrerequisite") is True
+                                and workflow.patched("run-completion-prerequisite-hold-v1")
+                            )
                         ):
-                            self._record_early_issue_blocker_result(outputs)
+                            self._record_issue_blocker_result(outputs)
                         if isinstance(outputs, Mapping) and workflow.patched(
                             RUN_FAILED_RESULT_BLOCKER_PATCH
                         ):
@@ -27476,12 +27502,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._incident_reconstruction_summary = summary
         return summary, manifest_ref
 
-    def _record_early_issue_blocker_result(
+    def _record_issue_blocker_result(
         self, outputs: Mapping[str, Any]
     ) -> None:
-        # FAIL_FAST bypasses the normal assessment-context update. The blocker
-        # activity's own result is authoritative over a prior assessment.
+        # FAIL_FAST bypasses the normal context update. The failing activity's
+        # live observations take precedence over the initial assessment.
         result = {
+            "issueRef": str(outputs.get("issueRef") or "").strip(),
+            "reasonCode": outputs.get("reasonCode"),
             "assessmentVerdict": str(outputs.get("assessmentVerdict") or "").upper(),
             "assessmentArtifactRef": str(outputs.get("assessmentArtifactRef") or "").strip(),
             "assessmentArtifactName": str(outputs.get("assessmentArtifactName") or "").strip(),
@@ -27494,15 +27522,16 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             result["remainingRequirements"] = [
                 item for item in remaining if isinstance(item, str) and item.strip()
             ]
-        self._early_issue_blocker_assessment = result
+        self._issue_blocker_result = result
 
-    async def _finalize_early_issue_blocker(self, *, status: str) -> None:
+    async def _finalize_issue_blocker(self, *, status: str) -> None:
         if status != "failed" or not workflow.patched(
             RUN_EARLY_ISSUE_BLOCKER_FINALIZATION_PATCH
         ):
             return
         diagnostic = self._failure_diagnostic or {}
-        if diagnostic.get("stepTitle") != "github.check_issue_blockers":
+        completion = diagnostic.get("stepTitle") == GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME
+        if not completion and diagnostic.get("stepTitle") != "github.check_issue_blockers":
             return
         context = self._trusted_issue_context or {}
         lease = context.get("issueClaimLease")
@@ -27532,7 +27561,15 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             or issue.get("number") != issue_number
         ):
             return
-        assessment = self._early_issue_blocker_assessment or self._assessment_context
+        assessment = self._issue_blocker_result or self._assessment_context
+        # A status failure must match the exact claim. Never infer a hold
+        # from a prior assessment or a different issue's status result.
+        if completion and not (
+            self._issue_blocker_result
+            and assessment.get("reasonCode") == "completion_prerequisite_pending"
+            and assessment.get("issueRef", "").casefold() == f"{repository}#{issue_number}".casefold()
+        ):
+            return
         verdict = str(assessment.get("assessmentVerdict") or "").upper()
         assessment_ref = str(assessment.get("assessmentArtifactRef") or "").strip()
         unavailable_assessment = (
@@ -27587,7 +27624,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "assessmentArtifactRef": assessment_ref or None,
             }
             self._get_logger().warning(
-                "Early issue blocker finalization remains pending: %s", exc
+                "Issue blocker finalization remains pending: %s", exc
             )
 
     async def _run_finalizing_stage(
@@ -27608,7 +27645,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._get_logger().warning(
                 "Failed to terminate workflow-scoped agent sessions: %s", exc
             )
-        await self._finalize_early_issue_blocker(status=status)
+        await self._finalize_issue_blocker(status=status)
         try:
             self._get_logger().info("Generating finish summary.")
 
