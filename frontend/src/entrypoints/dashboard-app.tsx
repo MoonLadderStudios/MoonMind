@@ -34,7 +34,8 @@ import {
 
 import type { BootPayload, ServerBootPayload } from '../boot/parseBootPayload';
 import { DashboardRouteErrorBoundary } from '../components/DashboardRouteErrorBoundary';
-import { DashboardSystemMenu } from '../components/DashboardSystemMenu';
+import { DestinationIcon, SettingsGear, SettingsNavigation } from '../components/SettingsNavigation';
+import { CollectionWorkspace } from '../components/CollectionWorkspace';
 import { PageHeader } from '../components/dashboard/PageHeader';
 import {
   isDashboardInternalUrl,
@@ -45,6 +46,8 @@ import {
   DASHBOARD_DESTINATIONS,
   matchesDashboardDestinationRegistry,
   visiblePrimaryDestinations,
+  visibleSettingsDestinations,
+  destinationForPath,
   type DashboardPage,
   type DashboardUiInfo,
 } from '../lib/dashboardRoutes';
@@ -388,8 +391,7 @@ function useDashboardUiInfo() {
       if (uiInfo.destinations && !matchesDashboardDestinationRegistry(uiInfo.destinations)) {
         // Version skew between the served JS bundle and the API (stale or
         // partially patched static assets). Discarding uiInfo here would
-        // silently collapse feature-gated navigation (the System menu has no
-        // null-uiInfo fallback), so keep the payload usable and let AppShell
+        // discard known capability availability, so keep the payload usable and let AppShell
         // surface the skew loudly instead.
         console.error(
           'Dashboard destination registry does not match /api/ui/info; the served UI assets are out of sync with the server build.',
@@ -509,7 +511,7 @@ function DashboardNavigation({
   const normalizedPath = location.pathname.replace(/\/$/, '');
   const isRecurringRoute = normalizedPath === '/schedules' || normalizedPath.startsWith('/schedules/');
   const isSkillsRoute = normalizedPath === '/skills' || normalizedPath.startsWith('/skills/');
-  const visiblePrimaryKeys = new Set(visiblePrimaryDestinations(uiInfo).map(({ key }) => key));
+  const primaryDestinations = visiblePrimaryDestinations(uiInfo);
   // Shares the shell's cached query; only its error state is read here.
   const uiInfoFailed = useDashboardUiInfo().isError;
   const buildId = typeof uiInfo?.buildId === 'string' && uiInfo.buildId.trim() ? uiInfo.buildId : null;
@@ -633,31 +635,21 @@ function DashboardNavigation({
           aria-label="MoonMind navigation"
         >
           <div className="route-nav-primary">
-            {visiblePrimaryKeys.has('workflows') ? (
-              <NavLink
-                to="/workflows"
-                end
-                className={({ isActive }) => (isActive || isWorkflowDetail ? 'active' : undefined)}
-              >
-                <WorkflowsNavIcon className="route-nav-icon" />
-                Workflows
-              </NavLink>
-            ) : null}
-            {visiblePrimaryKeys.has('create') ? (
-              <AnimatedRouteNavLink
-                to="/workflows/new"
-                icon={StartWorkflowNavIcon}
-                className={({ isActive }) => (isActive ? 'active' : undefined)}
-              >
-                Create
+            {primaryDestinations.map((destination) => destination.key === 'create' ? (
+              <AnimatedRouteNavLink key={destination.key} to={destination.canonicalPath} icon={StartWorkflowNavIcon} className={({ isActive }) => (isActive ? 'active' : undefined)}>
+                {destination.label}
               </AnimatedRouteNavLink>
-            ) : null}
+            ) : (
+              <Link key={destination.key} to={destination.canonicalPath}
+                className={destinationForPath(location.pathname)?.key === destination.key || (destination.key === 'workflows' && isWorkflowDetail) ? 'active' : undefined}
+                aria-current={destinationForPath(location.pathname)?.key === destination.key ? 'page' : undefined}>
+                {destination.key === 'workflows' ? <WorkflowsNavIcon className="route-nav-icon" /> : <DestinationIcon destination={destination} />}
+                {destination.label}
+              </Link>
+            ))}
+            <SettingsGear uiInfo={uiInfo} />
           </div>
-          <DashboardSystemMenu
-            uiInfo={uiInfo}
-            availabilityUnknown={uiInfoFailed}
-            mobileDrawerOpen={open}
-          />
+          {open ? <SettingsNavigation uiInfo={uiInfo} mobile availabilityUnknown={uiInfoFailed} /> : null}
           {isRecurringRoute && uiInfo?.features?.schedules === true && listDisplayMode !== 'sidebar' ? (
             <Link to="/workflows/new?scheduleMode=recurring" className="mm-button mm-button--primary skills-create-nav-button" aria-label="Create recurring schedule" title="Create recurring schedule">
               <Plus size={18} aria-hidden="true" />
@@ -802,6 +794,12 @@ function AppShell({
   const registrySkew = Boolean(
     uiInfo?.destinations && !matchesDashboardDestinationRegistry(uiInfo.destinations),
   );
+  const { pathname } = useLocation();
+  const destination = destinationForPath(pathname);
+  const skillDetail = destination?.key === 'skills' && pathname.replace(/\/$/, '') !== '/skills';
+  const inSettingsWorkspace = destination != null && destination.navigationGroup !== 'primary';
+  const hasSettingsRail = inSettingsWorkspace && !skillDetail && visibleSettingsDestinations(uiInfo).length > 0;
+  const uiInfoFailed = useDashboardUiInfo().isError;
   const rootRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   useCollectionWorkspaceBlockSize(rootRef, panelRef);
@@ -845,7 +843,14 @@ function AppShell({
           ref={panelRef}
           className={`panel${dataWidePanel ? ' panel--data-wide' : ''}`}
         >
-          {children}
+          {/* Keep the primary pane mounted across Skills catalog/detail changes.
+              Only the rail changes; the route keeps its local filter/draft state. */}
+          {inSettingsWorkspace ? (
+            <CollectionWorkspace collection="settings" mode={hasSettingsRail ? 'sidebar' : 'single'} className="settings-workspace" primaryAs="div"
+              sidebar={hasSettingsRail ? <SettingsNavigation uiInfo={uiInfo} availabilityUnknown={uiInfoFailed} /> : null}>
+              {children}
+            </CollectionWorkspace>
+          ) : children}
         </section>
       </div>
     </main>
@@ -941,7 +946,7 @@ function RoutedDashboardPage({
   const activeListDisplayAccessibleName = resolvedDisplay
     ? 'Workflow list display'
     : resolvedRecurringDisplay
-      ? 'Recurring list display'
+      ? 'Schedules list display'
       : resolvedSkillsDisplay
         ? 'Skills list display'
         : undefined;

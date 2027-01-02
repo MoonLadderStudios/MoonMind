@@ -31,7 +31,7 @@ export type DashboardUiInfo = {
   destinations?: DashboardDestinationInfo[];
 };
 
-export type DashboardNavigationGroup = 'primary' | 'operations' | 'system';
+export type DashboardNavigationGroup = 'primary' | 'settings' | 'advanced';
 export type DashboardPageClassification = 'collection' | 'create' | 'workspace' | 'utility';
 export type DashboardDisplayMode = 'workflow-list' | 'recurring-list' | 'skills-list';
 export type DashboardIconKey =
@@ -49,7 +49,6 @@ export type DashboardDestinationInfo = {
   capabilityKey: string;
   endpointKey?: string;
   displayMode?: DashboardDisplayMode;
-  menuGroupKey?: string;
 };
 
 export type DashboardDestination = DashboardDestinationInfo & {
@@ -57,38 +56,17 @@ export type DashboardDestination = DashboardDestinationInfo & {
   dataWidePanel: boolean;
 };
 
-export type DashboardDestinationGroup = {
-  key: string;
-  label: string;
-  triggerLabel: string;
-  triggerIconKey: DashboardIconKey;
-  destinationKeys: readonly string[];
-};
-
-export const DASHBOARD_DESTINATION_GROUPS: readonly DashboardDestinationGroup[] = [
-  {
-    key: 'configuration',
-    label: 'Configuration',
-    triggerLabel: 'Settings',
-    triggerIconKey: 'settings',
-    destinationKeys: [
-      'settings-providers-secrets',
-      'settings-operations',
-    ],
-  },
-];
-
 export const DASHBOARD_DESTINATIONS: readonly DashboardDestination[] = [
   { key: 'workflows', label: 'Workflows', iconKey: 'scroll-text', canonicalPath: '/workflows', pathPatterns: ['/workflows', '/workflows/:workflowId', '/workflows/:workflowId/:detailTab'], navigationGroup: 'primary', pageClassification: 'workspace', capabilityKey: 'workflowList', endpointKey: 'workflows', displayMode: 'workflow-list', page: 'workflows-workspace', dataWidePanel: true },
+  { key: 'recurring', label: 'Schedules', iconKey: 'moon', canonicalPath: '/schedules', pathPatterns: ['/schedules', '/schedules/:definitionId'], navigationGroup: 'primary', pageClassification: 'workspace', capabilityKey: 'schedules', endpointKey: 'schedules', displayMode: 'recurring-list', page: 'schedules', dataWidePanel: true },
+  { key: 'security', label: 'Security', iconKey: 'shield-check', canonicalPath: '/security', pathPatterns: ['/security', '/security/assessments', '/security/targets', '/security/reports'], navigationGroup: 'primary', pageClassification: 'workspace', capabilityKey: 'settingsInstance', endpointKey: 'settings', page: 'security', dataWidePanel: true },
   { key: 'create', label: 'Create', iconKey: 'rocket', canonicalPath: '/workflows/new', pathPatterns: ['/workflows/new'], navigationGroup: 'primary', pageClassification: 'create', capabilityKey: 'workflowActions', page: 'workflows-workspace', dataWidePanel: true },
-  { key: 'recurring', label: 'Recurring', iconKey: 'moon', canonicalPath: '/schedules', pathPatterns: ['/schedules', '/schedules/:definitionId'], navigationGroup: 'system', pageClassification: 'workspace', capabilityKey: 'schedules', endpointKey: 'schedules', displayMode: 'recurring-list', page: 'schedules', dataWidePanel: true },
-  { key: 'skills', label: 'Skills', iconKey: 'sparkles', canonicalPath: '/skills', pathPatterns: ['/skills/*'], navigationGroup: 'system', pageClassification: 'workspace', capabilityKey: 'skills', endpointKey: 'skills', displayMode: 'skills-list', page: 'skills', dataWidePanel: true },
-  { key: 'omnigent-agents', label: 'Agents', iconKey: 'bot', canonicalPath: '/omnigent/agents', pathPatterns: ['/omnigent/agents/*'], navigationGroup: 'operations', pageClassification: 'collection', capabilityKey: 'omnigentAgents', endpointKey: 'omnigentAgents', page: 'omnigent-inventory', dataWidePanel: true },
-  { key: 'omnigent-policies', label: 'Policies', iconKey: 'shield-check', canonicalPath: '/omnigent/policies', pathPatterns: ['/omnigent/policies/*'], navigationGroup: 'operations', pageClassification: 'collection', capabilityKey: 'omnigentPolicies', endpointKey: 'omnigentPolicies', page: 'omnigent-inventory', dataWidePanel: true },
-  { key: 'artifacts', label: 'Artifacts', iconKey: 'archive', canonicalPath: '/artifacts', pathPatterns: ['/artifacts/*', '/observability/*'], navigationGroup: 'operations', pageClassification: 'collection', capabilityKey: 'artifacts', endpointKey: 'artifacts', page: 'artifacts', dataWidePanel: true },
-  { key: 'security', label: 'Security', iconKey: 'shield-check', canonicalPath: '/security', pathPatterns: ['/security', '/security/assessments', '/security/targets', '/security/reports'], navigationGroup: 'operations', pageClassification: 'workspace', capabilityKey: 'settingsInstance', endpointKey: 'settings', page: 'security', dataWidePanel: true },
-  { key: 'settings-providers-secrets', label: 'Providers & Secrets', iconKey: 'settings', canonicalPath: '/settings/providers-secrets', pathPatterns: ['/settings/providers-secrets'], navigationGroup: 'system', pageClassification: 'utility', capabilityKey: 'settingsProvidersSecrets', endpointKey: 'settings', menuGroupKey: 'configuration', page: 'settings-providers-secrets', dataWidePanel: true },
-  { key: 'settings-operations', label: 'Operations', iconKey: 'settings', canonicalPath: '/settings/operations', pathPatterns: ['/settings/operations'], navigationGroup: 'system', pageClassification: 'utility', capabilityKey: 'settingsOperations', endpointKey: 'settings', menuGroupKey: 'configuration', page: 'settings-operations', dataWidePanel: true },
+  { key: 'settings-providers-secrets', label: 'Providers & Secrets', iconKey: 'settings', canonicalPath: '/settings/providers-secrets', pathPatterns: ['/settings/providers-secrets'], navigationGroup: 'settings', pageClassification: 'utility', capabilityKey: 'settingsProvidersSecrets', endpointKey: 'settings', page: 'settings-providers-secrets', dataWidePanel: true },
+  { key: 'skills', label: 'Skills', iconKey: 'sparkles', canonicalPath: '/skills', pathPatterns: ['/skills/*'], navigationGroup: 'settings', pageClassification: 'workspace', capabilityKey: 'skills', endpointKey: 'skills', displayMode: 'skills-list', page: 'skills', dataWidePanel: true },
+  { key: 'settings-operations', label: 'Operations', iconKey: 'settings', canonicalPath: '/settings/operations', pathPatterns: ['/settings/operations'], navigationGroup: 'settings', pageClassification: 'utility', capabilityKey: 'settingsOperations', endpointKey: 'settings', page: 'settings-operations', dataWidePanel: true },
+  { key: 'omnigent-agents', label: 'Agents', iconKey: 'bot', canonicalPath: '/omnigent/agents', pathPatterns: ['/omnigent/agents/*'], navigationGroup: 'advanced', pageClassification: 'collection', capabilityKey: 'omnigentAgents', endpointKey: 'omnigentAgents', page: 'omnigent-inventory', dataWidePanel: true },
+  { key: 'omnigent-policies', label: 'Policies', iconKey: 'shield-check', canonicalPath: '/omnigent/policies', pathPatterns: ['/omnigent/policies/*'], navigationGroup: 'advanced', pageClassification: 'collection', capabilityKey: 'omnigentPolicies', endpointKey: 'omnigentPolicies', page: 'omnigent-inventory', dataWidePanel: true },
+  { key: 'artifacts', label: 'Run files', iconKey: 'archive', canonicalPath: '/artifacts', pathPatterns: ['/artifacts/*', '/observability/*'], navigationGroup: 'advanced', pageClassification: 'collection', capabilityKey: 'artifacts', endpointKey: 'artifacts', page: 'artifacts', dataWidePanel: true },
 ];
 
 export type DashboardDestinationState = 'shown' | 'hidden' | 'unavailable';
@@ -118,29 +96,11 @@ export function visiblePrimaryDestinations(
   return visibleDashboardDestinations(uiInfo).filter(({ navigationGroup }) => navigationGroup === 'primary');
 }
 
-export function visibleSystemDestinations(
+export function visibleSettingsDestinations(
   uiInfo: DashboardUiInfo | null | undefined,
 ): DashboardDestination[] {
-  return visibleDashboardDestinations(uiInfo).filter(({ navigationGroup }) => navigationGroup !== 'primary');
-}
-
-export function exposedSystemDestinations(
-  uiInfo: DashboardUiInfo | null | undefined,
-): DashboardDestination[] {
-  return DASHBOARD_DESTINATIONS.filter((destination) => {
-    if (destination.navigationGroup === 'primary') return false;
-    const state = destinationState(destination, uiInfo);
-    return state === 'shown' || (
-      state === 'unavailable' && destination.menuGroupKey === 'configuration'
-    );
-  });
-}
-
-export function destinationGroupForDestination(
-  destination: DashboardDestination | null | undefined,
-): DashboardDestinationGroup | null {
-  if (!destination?.menuGroupKey) return null;
-  return DASHBOARD_DESTINATION_GROUPS.find(({ key }) => key === destination.menuGroupKey) ?? null;
+  const available = uiInfo ? visibleDashboardDestinations(uiInfo) : DASHBOARD_DESTINATIONS;
+  return available.filter(({ navigationGroup }) => navigationGroup !== 'primary');
 }
 
 export const DASHBOARD_REACT_ROUTE_PATHS = Array.from(
@@ -151,21 +111,18 @@ export const DASHBOARD_REACT_ROUTE_PATHS = Array.from(
   ]),
 );
 
-/**
- * Detects version skew between this bundle and the server. Only the contract
- * the two sides share is compared — destination keys, paths, capability keys
- * and endpoint keys — so a wording or icon change on either side is not
- * reported as skew.
- */
+/** Detect server/client route and ordered navigation metadata skew. */
 export function matchesDashboardDestinationRegistry(
   destinations: DashboardDestinationInfo[] | undefined,
 ): boolean {
   if (!destinations || destinations.length !== DASHBOARD_DESTINATIONS.length) return false;
-  const remoteByKey = new Map(destinations.map((remote) => [remote.key, remote]));
-  return DASHBOARD_DESTINATIONS.every((local) => {
-    const remote = remoteByKey.get(local.key);
+  return DASHBOARD_DESTINATIONS.every((local, index) => {
+    const remote = destinations[index];
     return Boolean(remote) && (
-      local.canonicalPath === remote?.canonicalPath &&
+      local.key === remote?.key &&
+      local.label === remote.label &&
+      local.navigationGroup === remote.navigationGroup &&
+      local.canonicalPath === remote.canonicalPath &&
       local.capabilityKey === remote.capabilityKey &&
       local.endpointKey === remote.endpointKey &&
       JSON.stringify(local.pathPatterns) === JSON.stringify(remote.pathPatterns)

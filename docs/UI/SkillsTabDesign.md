@@ -23,7 +23,7 @@ On desktop, `/skills` is a list–detail workspace that reuses the dashboard's e
 
 ### 3.1 Navigation
 
-- **Skills** is a page in the proposed [Settings list](CollectionWorkspaceLayout.md#31-settings-list); the running dashboard lists it in a Settings dropdown.
+- **Skills** is a page in the [Settings list](CollectionWorkspaceLayout.md#31-settings-list).
 - `/skills` shows the Settings list beside the catalog table. `/skills/{skillId}` shows the Skills sidebar in that place, and the breadcrumb `Settings / Skills / {name}` leads back, so a route never has two left columns.
 - The Skills sidebar is page-local content navigation. It complements rather than replaces the **Skills** route entry.
 - Skills participates in the shared collection list-display system with its own independent state (see 3.2). Selecting a Skills display mode never changes Workflow or Schedules state or preferences.

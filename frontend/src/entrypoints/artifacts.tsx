@@ -102,8 +102,8 @@ export default function ArtifactsPage({ payload }: { payload: BootPayload }) {
     || location.pathname.startsWith('/observability/')
     ? 'observability'
     : 'artifacts';
-  useDocumentTitle('Artifacts & Observability');
+  useDocumentTitle('Run files');
   const enabled = payload.features?.artifacts !== false;
-  if (!enabled) return <div className="evidence-workspace"><header><p className="eyebrow">Evidence</p><h1>Artifacts &amp; Observability</h1></header><div role="alert">Artifacts and observability are not enabled for this deployment.</div></div>;
-  return <div className="evidence-workspace"><header><p className="eyebrow">Evidence</p><h1>Artifacts &amp; Observability</h1><p>Authorized evidence from MoonMind-owned, same-origin services.</p><nav aria-label="Evidence collections">{CATEGORIES.map((item) => <Link key={item.value} to={item.value === 'observability' ? '/observability' : `/artifacts#${item.value}-heading`}>{item.label}</Link>)}</nav></header><EvidenceSection category={selected} apiBase={payload.apiBase || '/api'} />{selected === 'artifacts' ? <><EvidenceSection category="reports" apiBase={payload.apiBase || '/api'} /><EvidenceSection category="observability" apiBase={payload.apiBase || '/api'} /></> : null}</div>;
+  if (!enabled) return <div className="evidence-workspace"><header><p className="eyebrow">Evidence</p><h1>Run files</h1></header><div role="alert">Artifacts and observability are not enabled for this deployment.</div></div>;
+  return <div className="evidence-workspace"><header><p className="eyebrow">Evidence</p><h1>Run files</h1><p>Authorized evidence from MoonMind-owned, same-origin services.</p><nav aria-label="Evidence collections">{CATEGORIES.map((item) => <Link key={item.value} to={item.value === 'observability' ? '/observability' : `/artifacts#${item.value}-heading`}>{item.label}</Link>)}</nav></header><EvidenceSection category={selected} apiBase={payload.apiBase || '/api'} />{selected === 'artifacts' ? <><EvidenceSection category="reports" apiBase={payload.apiBase || '/api'} /><EvidenceSection category="observability" apiBase={payload.apiBase || '/api'} /></> : null}</div>;
 }

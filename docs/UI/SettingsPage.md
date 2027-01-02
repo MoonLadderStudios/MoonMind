@@ -4,7 +4,7 @@
 
 Owners: MoonMind Engineering
 
-The Settings list described here is a proposed design. The running dashboard reaches these pages from a Settings dropdown instead.
+The dashboard reaches these pages through the Settings gear and shared Settings list.
 
 ---
 

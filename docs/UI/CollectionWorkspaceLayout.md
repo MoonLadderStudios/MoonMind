@@ -3,7 +3,7 @@
 Owners: MoonMind Engineering
 Canonical for: dashboard navigation, reusable collection sidebars, workspace geometry, and the shared workflow and schedule entity-detail frame
 
-This document defines durable desired state. Its navigation is a proposed design: the running dashboard still reaches most pages from a Settings dropdown, names the Schedules page Recurring, and has no Review page or direct Security link.
+The masthead and Settings list are implemented. Review joins the masthead when its page is available.
 
 ## 1. Purpose
 
@@ -24,7 +24,7 @@ The desktop workspace has two ordered regions below the masthead:
 └──────────────────────────┴───────────────────────────────────────────┘
 ```
 
-1. The permanent masthead holds **Workflows**, **Schedules**, **Review**, **Security**, **Create**, and the **Settings** gear. Every other page is in the Settings list (section 3).
+1. The permanent masthead holds **Workflows**, **Schedules**, **Security**, **Create**, and the **Settings** gear; **Review** joins between Schedules and Security when available. Every other page is in the Settings list (section 3).
 2. A **collection sidebar**, when the route owns one, is the first child of the route workspace and lists only entities from the active collection.
 3. The primary pane begins immediately after the left column and consumes the remaining width.
 4. A route shows at most one left column, either a collection sidebar or the Settings list, and never places it inside the detail frame.

@@ -95,6 +95,8 @@ export function CollectionColumnFilter({
           aria-label={copy.dialogLabel}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
+              // Closing the filter must not invoke the search input's native clear action.
+              event.preventDefault();
               event.stopPropagation();
               closeAndRestoreFocus();
             }

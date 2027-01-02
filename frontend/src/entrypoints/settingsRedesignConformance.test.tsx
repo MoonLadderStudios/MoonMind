@@ -30,9 +30,9 @@ import {
   legacySettingsRedirect,
   resolveDashboardRoute,
   DASHBOARD_DESTINATIONS,
-  DASHBOARD_DESTINATION_GROUPS,
 } from '../lib/dashboardRoutes';
 import { DashboardApp } from './dashboard-app';
+import { SettingsNavigation } from '../components/SettingsNavigation';
 import {
   OperationsSettingsPage,
   ProvidersSecretsSettingsPage,
@@ -236,26 +236,10 @@ describe('MoonLadderStudios/MoonMind#3822 Settings redesign conformance', () => 
         expect(await screen.findByRole('heading', { name: heading }, { timeout: 10000 })).toBeTruthy();
         await waitFor(() => expect(document.title).toBe(title));
 
-        // The Configuration group keeps one stable trigger on every child route.
-        const trigger = screen.getByRole('button', { name: 'Settings' });
-        expect(trigger.classList.contains('active')).toBe(true);
-        expect(screen.queryByRole('button', { name: 'System' })).toBeNull();
-
-        fireEvent.click(trigger);
-        // Exactly one Configuration label in the navigation menu. The page
-        // header eyebrow is page content, not a second navigation group.
-        const configurationLabels = Array.from(
-          document.querySelectorAll<HTMLElement>('.dashboard-system-menu-label'),
-        ).filter((label) => label.textContent?.trim() === 'Configuration');
-        expect(configurationLabels).toHaveLength(1);
-
-        const configuration = configurationLabels[0]?.closest(
-          '.dashboard-system-menu-section',
-        ) as HTMLElement;
-        const activeChildren = within(configuration)
-          .getAllByRole('menuitem')
-          .filter((item) => item.getAttribute('aria-current') === 'page')
-          .map((item) => item.textContent?.trim());
+        const gear = screen.getByRole('link', { name: 'Settings' });
+        expect(gear.classList.contains('active')).toBe(true);
+        const rail = screen.getByRole('navigation', { name: 'Settings navigation' });
+        const activeChildren = within(rail).getAllByRole('link').filter(item => item.getAttribute('aria-current') === 'page').map(item => item.textContent?.trim());
         expect(activeChildren).toEqual([menuItem]);
       },
     );
@@ -323,6 +307,7 @@ describe('MoonLadderStudios/MoonMind#3822 Settings redesign conformance', () => 
       window.history.replaceState({}, '', '/settings/providers-secrets');
       renderWithClient(
         <BrowserRouter>
+          <SettingsNavigation uiInfo={null} />
           <ProvidersSecretsSettingsPage
             payload={{
               page: 'settings-providers-secrets',
@@ -336,12 +321,7 @@ describe('MoonLadderStudios/MoonMind#3822 Settings redesign conformance', () => 
     }
 
     function departureLink(): HTMLAnchorElement {
-      const link = document.createElement('a');
-      link.href = '/settings/operations';
-      link.textContent = 'Operations';
-      link.setAttribute('data-conformance-link', 'true');
-      document.body.appendChild(link);
-      return link;
+      return within(screen.getByRole('navigation', { name: 'Settings navigation' })).getByRole('link', { name: 'Operations' }) as HTMLAnchorElement;
     }
 
     it('keeps guarding departure after a failed save and still allows an explicit discard', async () => {
@@ -405,9 +385,9 @@ describe('MoonLadderStudios/MoonMind#3822 Settings redesign conformance', () => 
       await act(async () => undefined);
 
       const link = departureLink();
-      // The guard lets the navigation through untouched once the draft is
-      // saved: no dialog and no cancelled click.
-      expect(fireEvent.click(link)).toBe(true);
+      // The guard lets React Router navigate once the draft is saved.
+      fireEvent.click(link);
+      await waitFor(() => expect(window.location.pathname).toBe('/settings/operations'));
       expect(screen.queryByRole('dialog', { name: 'Unsaved changes' })).toBeNull();
     });
   });
@@ -439,15 +419,8 @@ describe('MoonLadderStudios/MoonMind#3822 Settings redesign conformance', () => 
         );
         await screen.findByRole('heading', { name: heading });
 
-        const destinationLabels = DASHBOARD_DESTINATION_GROUPS.flatMap((group) =>
-          group.destinationKeys.map(
-            (key) => DASHBOARD_DESTINATIONS.find((destination) => destination.key === key)!.label,
-          ),
-        );
-        expect(destinationLabels).toEqual([
-          'Providers & Secrets',
-          'Operations',
-        ]);
+        const destinationLabels = DASHBOARD_DESTINATIONS.filter(({ navigationGroup }) => navigationGroup === 'settings').map(({ label }) => label);
+        expect(destinationLabels).toEqual(['Providers & Secrets', 'Skills', 'Operations']);
 
         // No local switcher — tab, radio, segmented control, pill, card, or
         // sidebar — whose options are the sibling Configuration destinations.

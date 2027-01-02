@@ -30,7 +30,7 @@ For the Workflows collection specifically:
 3. The Create page may show **No list** or **Sidebar list**.
 4. Selecting **Full screen table** from Create navigates to the Workflows page.
 
-Schedules (named Recurring in the running dashboard) and Skills follow the same shape: their list route (`/schedules`, `/skills`) is the route-owned table surface, their detail routes support `hidden` and `sidebar`, and selecting the table option from a detail route returns to the list route. Skill-specific routes, catalog-table columns, and filter copy are canonical in [`SkillsTabDesign.md`](SkillsTabDesign.md). Selecting a mode while on one collection's route must never change another collection's state, navigation, or preferences. Future pages may opt into the same system by declaring how each mode composes with their primary surface.
+Schedules and Skills follow the same shape: their list route (`/schedules`, `/skills`) is the route-owned table surface, their detail routes support `hidden` and `sidebar`, and selecting the table option from a detail route returns to the list route. Skill-specific routes, catalog-table columns, and filter copy are canonical in [`SkillsTabDesign.md`](SkillsTabDesign.md). Selecting a mode while on one collection's route must never change another collection's state, navigation, or preferences. Future pages may opt into the same system by declaring how each mode composes with their primary surface.
 
 The interaction should feel like changing how much of the same workflow list is visible, not like jumping between unrelated pages. The sidebar must read as the natural collapsed form of the full table's first column.
 

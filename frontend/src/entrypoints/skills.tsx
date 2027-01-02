@@ -575,9 +575,9 @@ function SkillDetail({
       {selectedSkill ? (
         <div className="space-y-4">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500 dark:text-slate-400">
-              Skill Details
-            </p>
+            <nav className="page-meta skills-detail-breadcrumb" aria-label="Breadcrumb">
+              <Link to="/settings">Settings</Link><span aria-hidden="true"> / </span><Link to="/skills">Skills</Link><span aria-hidden="true"> / </span><span aria-current="page">{selectedSkill.label ?? selectedSkill.id}</span>
+            </nav>
             <h1 ref={detailHeadingRef} tabIndex={-1} className="mt-2 text-2xl font-semibold text-slate-950 dark:text-white">
               {selectedSkill.label ?? selectedSkill.id}
             </h1>

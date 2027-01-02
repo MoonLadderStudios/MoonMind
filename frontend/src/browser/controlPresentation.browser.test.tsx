@@ -5,7 +5,7 @@ import { cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Button } from '../components/Button';
 import { WorkflowActionsMenu } from '../components/WorkflowActionsMenu';
-import { DashboardSystemMenu } from '../components/DashboardSystemMenu';
+import { SettingsGear, SettingsNavigation } from '../components/SettingsNavigation';
 import { WorkflowLifecycleStatusPill } from '../components/ExecutionStatusPill';
 import { contrast, paint, textContrast } from './colorContrast';
 import '../styles/dashboard.css';
@@ -149,24 +149,23 @@ describe('rendered dashboard control presentation', () => {
     await expect.poll(() => getComputedStyle(toggle.querySelector('svg')!).transform).not.toBe(before);
   });
 
-  it('preserves compact wordmark and System popover geometry with visible focus', async () => {
-    const { container } = render(<header className="masthead"><a className="masthead-brand" href="#workflows"><h1 className="masthead-wordmark"><span className="masthead-brand-moon">Moon</span><span className="masthead-brand-mind">Mind</span></h1></a><div className="masthead-nav"><nav className="route-nav"><div className="route-nav-primary"><a className="active" href="#create">Create</a></div><div className="dashboard-system-menu"><button className="dashboard-system-trigger active">System</button><div className="dashboard-system-popover"><a className="active" href="#settings">Settings</a></div></div></nav></div></header>);
+  it('preserves compact wordmark and Settings rail geometry with visible focus', async () => {
+    const { container } = render(<MemoryRouter initialEntries={['/settings/operations']}><header className="masthead"><a className="masthead-brand" href="#workflows"><h1 className="masthead-wordmark"><span className="masthead-brand-moon">Moon</span><span className="masthead-brand-mind">Mind</span></h1></a><div className="masthead-nav"><nav className="route-nav"><div className="route-nav-primary"><SettingsGear uiInfo={null} /></div></nav></div></header><div className="collection-workspace collection-workspace--with-sidebar settings-workspace"><SettingsNavigation uiInfo={null} /><div className="collection-workspace__primary">Page</div></div></MemoryRouter>);
     const brand = container.querySelector('a')!;
     expect(getComputedStyle(brand).textDecorationLine).toBe('none');
     expect(parseFloat(getComputedStyle(container.querySelector('h1')!).fontSize)).toBeLessThanOrEqual(24.32);
-    const popover = container.querySelector('.dashboard-system-popover')!;
-    expect(getComputedStyle(popover).position).toBe('absolute');
-    expect(getComputedStyle(popover).zIndex).toBe('60');
-    expect(popover.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
+    const rail = container.querySelector('.settings-navigation--desktop')!;
+    const primary = container.querySelector('.collection-workspace__primary')!;
+    expect(rail.getBoundingClientRect().right).toBeLessThanOrEqual(primary.getBoundingClientRect().left);
     expect(getComputedStyle(container.querySelector('.masthead-nav')!).overflow).toBe('visible');
-    for (const control of container.querySelectorAll('a, button')) {
+    for (const control of container.querySelectorAll('a')) {
       await userEvent.tab();
       expect(document.activeElement).toBe(control);
       expect(getComputedStyle(control).outlineStyle).toBe('solid');
-      if (control.matches('.dashboard-system-popover a.active')) expect(getComputedStyle(control).boxShadow).toContain('inset');
     }
+    expect(getComputedStyle(rail.querySelector('[aria-current="page"]')!).boxShadow).toContain('inset');
     await page.viewport(360, 800);
-    expect(getComputedStyle(container.querySelector('.dashboard-system-menu')!).display).toBe('none');
+    expect(getComputedStyle(rail).display).toBe('none');
   });
 
   it('keeps the list display thumb, selected icons and highlight edges while hiding the control on phones', async () => {
@@ -214,7 +213,7 @@ describe('rendered dashboard control presentation', () => {
       const { getByRole } = render(<>
         <Button>Action</Button>
         <MemoryRouter initialEntries={['/workflows']}>
-          <DashboardSystemMenu uiInfo={null} availabilityUnknown mobileDrawerOpen={false} />
+          <nav className="route-nav"><div className="route-nav-primary"><SettingsGear uiInfo={null} /></div></nav>
         </MemoryRouter>
         <div className="workflow-list-display-control" role="radiogroup" aria-label="List display">
           <button className="workflow-list-display-option" role="radio" aria-checked="true">List</button>
@@ -223,7 +222,7 @@ describe('rendered dashboard control presentation', () => {
       </>);
       expect(getComputedStyle(getByRole('button', { name: 'Action' })).transitionDuration).toBe('0s');
 
-      const trigger = getByRole('button', { name: 'System' });
+      const trigger = getByRole('link', { name: 'Settings' });
       const checkNoMotion = (element: Element) => {
         const style = getComputedStyle(element);
         expect(style.animationName, element.className).toBe('none');
@@ -234,11 +233,7 @@ describe('rendered dashboard control presentation', () => {
       await userEvent.hover(trigger);
       checkNoMotion(trigger);
       trigger.focus();
-      await userEvent.keyboard('{ArrowDown}');
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      await expect.poll(() => getByRole('menu', { name: 'System' }).contains(document.activeElement)).toBe(true);
       checkNoMotion(trigger);
-      checkNoMotion(getByRole('menu', { name: 'System' }));
 
       const display = getByRole('radiogroup', { name: 'List display' });
       const thumb = () => getComputedStyle(display, '::before');
@@ -249,9 +244,7 @@ describe('rendered dashboard control presentation', () => {
       expect(thumb().transitionDuration).toBe('0s');
       expect(thumb().transform).not.toBe(before);
 
-      await userEvent.keyboard('{Escape}');
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(document.activeElement).toBe(trigger);
+
     } finally {
       await protocol.send('Emulation.setEmulatedMedia', { features: [] });
     }

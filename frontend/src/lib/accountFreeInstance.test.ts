@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  DASHBOARD_DESTINATION_GROUPS,
   DASHBOARD_DESTINATIONS,
   filterSettingsQueryForTarget,
   resolveDashboardRoute,
@@ -18,7 +17,7 @@ describe('account-free instance cutover', () => {
       canonicalPath: '/security',
       capabilityKey: 'settingsInstance',
       page: 'security',
-      navigationGroup: 'operations',
+      navigationGroup: 'primary',
     });
     expect(instance?.pathPatterns).toContain('/security/targets');
   });
@@ -29,10 +28,8 @@ describe('account-free instance cutover', () => {
     expect(serialized).not.toContain('User / Workspace');
     expect(serialized).not.toContain('settingsUserWorkspace');
     expect(serialized).not.toContain('/settings/user-workspace');
-    const group = DASHBOARD_DESTINATION_GROUPS.find(({ key }) => key === 'configuration');
-    expect(group?.destinationKeys).toEqual([
-      'settings-providers-secrets',
-      'settings-operations',
+    expect(DASHBOARD_DESTINATIONS.filter(({ navigationGroup }) => navigationGroup === 'settings').map(({ key }) => key)).toEqual([
+      'settings-providers-secrets', 'skills', 'settings-operations',
     ]);
   });
 

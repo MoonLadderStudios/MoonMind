@@ -206,7 +206,7 @@ The shell owns:
 - optional command palette provider;
 - shared workspace and collection-display state.
 
-On desktop, the masthead links to Workflows, Schedules, Review, Security, and Create, and its gear opens Settings, whose pages share one side list. This navigation is a proposed design; the running dashboard has a dropdown in place of the gear and list. The brand wordmark is not a heading: each routed page renders its own title as the page's single `h1` and sets the browser tab title, usually through the shared `PageHeader`. Navigation uses router-native links (`Link`, `NavLink`, or equivalent), and active state comes from the current route rather than direct DOM mutation.
+On desktop, the masthead links to Workflows, Schedules, Security, and Create, and its gear opens Settings, whose pages share one side list. Review joins when its page is available. The brand wordmark is not a heading: each routed page renders its own title as the page's single `h1` and sets the browser tab title, usually through the shared `PageHeader`. Navigation uses router-native links (`Link`, `NavLink`, or equivalent), and active state comes from the current route rather than direct DOM mutation.
 
 Below it, the dashboard content region hosts route-family workspaces. A collection workspace may render one contextual collection sidebar as its first column and a primary pane as its second. That sidebar lists Workflows, recurring schedules, or Skills for the active route; it never contains page links. The workspace must never render the Settings list beside the collection sidebar.
 

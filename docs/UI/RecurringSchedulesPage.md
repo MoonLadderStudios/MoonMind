@@ -3,7 +3,7 @@
 Owners: MoonMind Engineering
 Canonical for: the Schedules dashboard page, its recurring schedule table and sidebar, its group of one-time runs that have not started, schedule detail workspace composition, and shell/workspace list display behavior for schedules
 
-The page name, the one-time group, categories, Last result, and optional columns are a proposed design. The running dashboard calls this page Recurring, lists recurring schedules only, and always shows Provider Profile, Repository, Model, and Effort.
+The dashboard calls this page Schedules. The one-time group, categories, Last result, and optional columns remain proposed; the running dashboard lists recurring schedules only and always shows Provider Profile, Repository, Model, and Effort.
 
 ---
 
