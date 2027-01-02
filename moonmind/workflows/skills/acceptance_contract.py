@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -717,6 +717,95 @@ def assessment_scope_violations(
         except ValueError as exc:
             violations.append(str(exc))
     return violations
+
+
+def retained_verification_bindings(
+    requirements: Sequence[str],
+    typed: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Bind retained, revision-scoped disclosures to exact criterion identities.
+
+    Historical native disclosures have the format "ID: reason Verifiable by:
+    owner". Bare machine IDs are also supported. Never guess which criterion
+    an arbitrary prose requirement describes, or silently discard that gap.
+    """
+    obligations: dict[str, str | None] = {}
+    for row in typed:
+        if not isinstance(row, Mapping):
+            raise ValueError("Malformed retained verification obligation")
+        identifier, digest = row.get("requirementId"), row.get("obligationDigest")
+        if not isinstance(identifier, str) or not identifier.strip() or (
+            digest is not None and (not isinstance(digest, str) or not digest.strip())
+        ):
+            raise ValueError("Malformed retained verification obligation")
+        prior = obligations.get(identifier)
+        if prior and digest and prior != digest:
+            raise ValueError("Conflicting retained verification obligation")
+        obligations[identifier] = prior or digest
+    # Extract all canonical identities before processing abbreviated
+    # previews of the same rows. The full disclosure may follow the preview.
+    normalized: list[str] = []
+    for requirement in requirements:
+        if not isinstance(requirement, str) or not requirement.strip():
+            raise ValueError("Malformed retained verification requirement")
+        text = requirement.strip()
+        normalized.append(text)
+        if any(text == identifier or text.startswith(identifier + ": ") for identifier in obligations):
+            continue
+        identifier, separator, detail = text.partition(": ")
+        if (not separator or " Verifiable by: " in detail) and re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_.:/-]{0,127}", identifier
+        ):
+            obligations.setdefault(identifier, None)
+    unbound = [
+        text[:300] for text in normalized if not any(
+            text == identifier or text.startswith(identifier + ": ")
+            for identifier in obligations
+        )
+    ]
+    return {
+        "retainedObligations": [
+            {"requirementId": identifier, **({"obligationDigest": digest} if digest else {})}
+            for identifier, digest in obligations.items()
+        ],
+        "unboundRequirements": list(dict.fromkeys(unbound)),
+    }
+
+
+def validate_retained_verification(
+    payload: Mapping[str, Any], subject: Mapping[str, Any],
+) -> str | None:
+    """A current passing report must cover every previously retained obligation."""
+    try:
+        bindings = retained_verification_bindings(
+            subject.get("remainingRequirements", ()),
+            subject.get("retainedObligations", ()),
+        )
+    except (TypeError, ValueError):
+        return "Retained verification obligations are malformed; reconcile their identities before completion"
+    unknown = list(dict.fromkeys([
+        *subject.get("unboundRequirements", ()), *bindings["unboundRequirements"],
+    ]))
+    if unknown:
+        return "Retained verification requirements have no exact criterion identity; reconcile before completion: " + "; ".join(unknown[:20])
+    if not bindings["retainedObligations"]:
+        return "Retained verification obligations are unavailable; reconcile before completion"
+    evidence = acceptance_evidence(payload)
+    if evidence is None:
+        return "Retained verification obligations require a complete acceptance report"
+    current = {row.requirement_id: row for row in evidence.evidence}
+    missing = []
+    for obligation in bindings["retainedObligations"]:
+        identifier = obligation["requirementId"]
+        row = current.get(identifier)
+        digest = obligation.get("obligationDigest")
+        if row is None or row.unverified is not None or (
+            digest and row.obligation_digest != digest
+        ):
+            missing.append(identifier)
+    if missing:
+        return "Retained verification criteria are missing, changed, or unverified: " + ", ".join(missing[:20])
+    return None
 
 
 async def validate_completion_target(

@@ -5417,6 +5417,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             )
         ):
             budget_ref = await self._write_remediation_resource_budget(state)
+        if self._merged_verification_only() and verdict.strip().upper() == "ADDITIONAL_WORK_NEEDED":
+            if not self._publish_context.get("mergedVerificationConcreteDefect"):
+                recommended_next_action = "blocked"
         decision = decide_remediation_continuation(
             spec=spec,
             state=state,
@@ -5490,6 +5493,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         admitted = False
         pair = []
         if state.phase == RemediationLoopPhase.REMEDIATION_PENDING:
+            if self._merged_verification_only():
+                if not self._publish_context.get("mergedVerificationConcreteDefect"):
+                    raise ValueError("Verification-only continuation cannot launch source repair without a concrete source defect.")
+                self._publish_context["mergedVerificationRepairAdmitted"] = True
             state = start_remediation_attempt(state)
             remediation, verification = materialize_attempt_nodes(
                 spec=spec,
@@ -5828,6 +5835,26 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         annotations = self._node_annotations_mapping(node)
         return str(annotations.get("issueImplementRole") or "").strip().lower()
 
+    def _merged_verification_only(self) -> bool:
+        # Only the dispatched trusted issue brief supplies this persisted subject.
+        # No caller flag or agent output can opt in to an altered route.
+        return bool(
+            (self._trusted_issue_context or {}).get("mergedVerificationSubject")
+            and workflow.patched("run-merged-verification-only-v1")
+        )
+
+    def _merged_verification_publication_fenced(self) -> bool:
+        """Historical PR evidence never grants publication to a read-only continuation."""
+        return (
+            self._merged_verification_only()
+            and not self._publish_context.get("mergedVerificationRepairAdmitted")
+            and self._workflow_patch_enabled("run-merged-verification-publication-fence-v2")
+        )
+
+    def _clear_merged_verification_pr(self) -> None:
+        self._pull_request_url = None
+        self._publish_context.pop("pullRequestUrl", None)
+
     def _assessment_gated_step_skip_reason(
         self, node: Mapping[str, Any]
     ) -> str | None:
@@ -5840,6 +5867,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             .upper()
         )
         if not required:
+            return None
+        if self._merged_verification_only() and self._is_moonspec_verify_step(
+            tool_name=(self._plan_node_tool_mapping(node) or {}).get("name", ""),
+            node_inputs=self._node_inputs_mapping(node),
+        ):
             return None
         recorded = (
             str(
@@ -5879,6 +5911,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             and skill.get("id") == "auto"
         ):
             role = "issue-implementation"
+        if self._merged_verification_only():
+            if role == "issue-implementation":
+                return "Skipped implementation for the confirmed merged candidate. Verifying outstanding proof."
+            if role == "pull-request-handoff" and not self._publish_context.get("mergedVerificationRepairAdmitted"):
+                return "Skipped redundant PR publication for verification-only continuation."
         if (
             role == "issue-implementation"
             and self._assessment_context.get("assessmentVerdict") == "FULLY_IMPLEMENTED"
@@ -5959,6 +5996,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_context["mergeAutomationStatus"] = "not_applicable"
 
     def _issue_implement_pr_required(self) -> bool:
+        if self._merged_verification_only() and not self._publish_context.get("mergedVerificationRepairAdmitted"):
+            return False
         verdict = str(
             self._assessment_context.get("assessmentVerdict")
             or self._assessment_context.get("assessment_verdict")
@@ -9901,6 +9940,21 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         self._moonspec_gate_verdict = decision.result.verdict
         self._moonspec_gate_reason = decision.context.get("summary")
         self._publish_context["moonSpecGate"] = dict(decision.context)
+        if self._merged_verification_only():
+            from moonmind.workflows.skills.approval_policy import step_gate_payload
+            report = step_gate_payload(outputs)
+            remaining = report.get("remainingWork")
+            # Absent proof and mixed evidence/implementation gaps never grant a
+            # new writer. Only validated, exact-scope source defects with a
+            # durable report can admit bounded existing remediation.
+            self._publish_context["mergedVerificationConcreteDefect"] = bool(
+                decision.result.verdict == "ADDITIONAL_WORK_NEEDED"
+                and not decision.result.invalid and not decision.result.degraded
+                and decision.result_ref and isinstance(remaining, list) and remaining
+                and all(isinstance(row, Mapping) and row.get("gapType") == "implementation"
+                        for row in remaining)
+                and decision.result.blocking_evidence_refs
+            )
         return decision
 
     _bounded_story_loop_artifact_ref = staticmethod(durable_artifact_ref)
@@ -10876,6 +10930,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             ),
             "moonmind.github.get_issue": (
                 "issueClaimLease",
+                "mergedVerificationSubject",
                 "searchEvidence",
                 "repository",
                 "issueNumber",
@@ -14298,6 +14353,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     self._refresh_step_readiness(updated_at=workflow.now())
                     self._update_memo()
                     continue
+            if self._merged_verification_publication_fenced():
+                self._clear_merged_verification_pr()
+                require_pull_request_url = False
+                pull_request_url = None
             if workflow.patched(
                 RUN_ISSUE_IMPLEMENT_PR_HANDOFF_AUTHORITY_PATCH
             ):
@@ -16440,7 +16499,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             # evidence. Neither its prose nor its diagnostics publish a PR.
             read_only_issue_check = (
                 tool_type == "agent_runtime"
-                and node_inputs.get("repositoryOperation") == "read"
+                and (node_inputs.get("repositoryOperation") == "read" or (
+                    self._merged_verification_only() and not self._publish_context.get("mergedVerificationRepairAdmitted")
+                ))
                 and (
                     self._issue_implement_handoff_role(node) == "initial-assessment"
                     or (
@@ -16452,11 +16513,15 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 )
                 and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
             )
+            if tool_type == "agent_runtime" and self._merged_verification_publication_fenced():
+                read_only_issue_check = True
             self._record_execution_context(
                 node_id=node_id,
                 execution_result=execution_result,
                 discover_pr=not read_only_issue_check,
             )
+            if self._merged_verification_publication_fenced():
+                self._clear_merged_verification_pr()
             if self._gated_continuation_request and workflow.patched(
                 RUN_GATED_STEP_CONTINUATION_PATCH
             ):
@@ -17189,6 +17254,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             require_pull_request_url = False
             pull_request_url = None
 
+        if self._merged_verification_publication_fenced():
+            self._clear_merged_verification_pr()
+            require_pull_request_url = False
+            pull_request_url = None
+
         if require_pull_request_url and pull_request_url is None:
             repair_candidate_outputs: Mapping[str, Any] = {}
             if execution_result is not None:
@@ -17417,6 +17487,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_reason = "Jira issue agent completed; no PR output required"
             if self._merge_automation_requested(parameters):
                 self._publish_context["mergeAutomationStatus"] = "not_applicable"
+        if self._merged_verification_publication_fenced():
+            self._clear_merged_verification_pr()
+            pull_request_url = None
         # Persist the PR URL so the workflow output can determine if a PR was created.
         self._pull_request_url = pull_request_url
         publish_mode = self._publish_mode(parameters)
@@ -20154,6 +20227,11 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             "prUrl": pull_request_url,
             "prHead": revision,
             "remainingRequirements": requirements,
+            **({"retainedObligations": [
+                {"requirementId": row.requirement_id,
+                 **({"obligationDigest": row.obligation_digest} if row.obligation_digest else {})}
+                for row in rows if row.unverified is not None
+            ]} if self._workflow_patch_enabled("run-retained-verification-obligations-v1") else {}),
             "verificationSummary": (
                 f"{len(requirements)} outstanding criteria; see the verification "
                 f"disclosure on {pull_request_url} for commit {revision}."
@@ -21442,6 +21520,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         """Derive the PR gate from durable publication evidence after all steps."""
 
         if publish_mode != "pr":
+            return False
+        if self._merged_verification_only() and not self._publish_context.get("mergedVerificationRepairAdmitted"):
             return False
         if self._publish_status == "failed" or self._publish_context.get(
             "publicationBlockedBy"
@@ -24572,6 +24652,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 "pr",
             }:
                 repository_operation = "write"
+        if self._merged_verification_only() and not self._publish_context.get("mergedVerificationRepairAdmitted"):
+            repository_operation = "read"
         if self._workflow_patch_enabled(RUN_PUBLISHED_BRANCH_HANDOFF_PATCH):
             self._apply_published_branch_handoff(
                 workspace_spec,

@@ -12,6 +12,7 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from moonmind.workflows.adapters.github_service import GitHubService
 from moonmind.workflows.temporal import story_output_tools as tools
@@ -44,8 +45,19 @@ class _AssessmentArtifacts:
         return object(), json.dumps(self.payload).encode("utf-8")
 
 
-@pytest.fixture
-def github(monkeypatch):
+@pytest_asyncio.fixture
+async def github(monkeypatch, deployment_without_recorded_connections):
+    # The blocker now reads the durable claim before deciding whether
+    # manual-only is appropriate. Provision the real table in this test's
+    # isolated deployment database; don't stub the verification-only guard.
+    from api_service.db import base
+    from api_service.db.models import GitHubIssueClaim
+
+    async with base.async_session_maker() as session:
+        connection = await session.connection()
+        await connection.run_sync(GitHubIssueClaim.__table__.create)
+        await session.commit()
+
     # comment_fault: "lost_ack" stores the comment then drops the response,
     # "dropped" drops the request, "denied" rejects it.
     state = {"labels": [], "comments": [], "repo_labels": [], "writes": [], "comment_fault": None}
@@ -146,6 +158,38 @@ async def test_manual_only_assessment_marks_issue_and_stops_without_failing(gith
     assert repeated.completion_disposition == "idle"
     assert github["labels"] == ["manual-only"]
     assert len(github["comments"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_verification_continuation_does_not_mark_issue_manual_only(github):
+    from api_service.db import base
+    from api_service.db.models import GitHubIssueClaim
+    from moonmind.workflows.temporal.issue_claim_store import IssueClaimStore
+
+    verification = {
+        "baseRef": "refs/heads/main",
+        "mergeSha": "c" * 40,
+        "remainingRequirements": ["AC-2: Verify both event PCs"],
+    }
+    owner = "default/mm:manual-only-run"
+    async with base.async_session_maker() as session:
+        session.add(GitHubIssueClaim(
+            owner=owner, repository=REPOSITORY, issue_number=ISSUE_NUMBER,
+            attempt_id="verification-successor", actor_id="123",
+            comment_body="fixture claim", comment_id="1", confirmed=True,
+            finalization_json={"verification_input": verification},
+        ))
+        await session.commit()
+
+    result = await _check_blockers({"verdict": "BLOCKED", "manualOnly": MANUAL_ONLY})
+
+    assert result.status == "COMPLETED", result.outputs
+    assert result.outputs["decision"] == "continue"
+    assert result.completion_disposition is None
+    assert github["writes"] == []
+    receipt = await IssueClaimStore().get(owner)
+    assert receipt.finalization_json["verification_input"] == verification
+    assert not receipt.released
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,8 @@ from moonmind.workflows.adapters.github_service import ISSUE_OPERATIONS, GitHubS
 from moonmind.workflows.skills.acceptance_contract import (
     acceptance_evidence,
     validate_completion_target,
+    validate_retained_verification,
+    retained_verification_bindings,
 )
 from moonmind.workflows.skills.plan_validation import validate_json_value
 from moonmind.workflows.skills.tool_definitions import (
@@ -5389,6 +5391,24 @@ async def _load_github_issue_preset_brief(
         return ToolResult(status="FAILED", outputs={"reasonCode": "invalid_project_source", "error": "Project source must be an object."})
     prerequisite_lookup = PrerequisiteLookup()
     recovery_handoff: dict[str, Any] = _github_brief_recovery_handoff(inputs, _context)
+    existing_receipt = (_context or {}).get("issue_claim_receipt")
+    verification_subject = (existing_receipt.finalization_json or {}).get("verification_input") if isinstance(existing_receipt, ClaimReceipt) else None
+    verification_candidates: dict[int, dict[str, Any]] = {}
+
+    async def resolve_recovery_candidate(number):
+        from moonmind.workflows.temporal.github_issue_claim_recovery import released_verification_subject
+
+        subject = await released_verification_subject(
+            repository, number, IssueClaimStore(), github_service_factory(),
+            completion_target=_string(inputs.get("completionTargetRef")),
+            admitted_workflow_id=claim_owner(_context).split("/", 1)[1],
+        )
+        if subject is None:
+            verification_candidates.pop(number, None)
+            return None
+        verification_candidates[number] = subject
+        return {"predecessor_stopped": True, "handoff_usable": True}
+
     include_all_authors = _parse_include_all_authors(inputs)
     if isinstance(include_all_authors, ToolResult):
         return include_all_authors
@@ -5410,6 +5430,7 @@ async def _load_github_issue_preset_brief(
         await _prepare_github_issue_claim(
             inputs=inputs, context=_context, repository=repository,
             issue_number=issue_number, service=github_service_factory(),
+            verification_subject=verification_candidates.get(issue_number),
         )
         return True
 
@@ -5460,6 +5481,7 @@ async def _load_github_issue_preset_brief(
                 reconcile_candidate=reconcile_candidate,
                 reserve_candidate=reserve_candidate,
                 recovery_handoff=recovery_handoff or None,
+                resolve_recovery_candidate=resolve_recovery_candidate,
                 # Same shared exact-issue admission boundary as explicit /
                 # orchestration / continuation paths (issue #4178): the
                 # selector admits the search entrypoint with this pinned
@@ -5506,6 +5528,11 @@ async def _load_github_issue_preset_brief(
             )
     else:
         repository, issue_number = _github_issue_inputs(inputs)
+    if issue_number in verification_candidates:
+        verification_subject = verification_candidates[issue_number]
+    if verification_subject:
+        recovery_handoff = {"predecessor_stopped": True, "handoff_usable": True}
+        inputs = {**inputs, **recovery_handoff}
     selected_project = search_evidence.pop("selectedProjectItem", None)
     if project_source:
         from moonmind.workflows.temporal.github_project import ProjectError, discover_project_queue
@@ -5715,9 +5742,11 @@ async def _load_github_issue_preset_brief(
             "handoff_usable": recovery_handoff.get("handoff_usable"),
         }
         prior_work_pr = _github_brief_prior_work_pr(inputs, _context)
-        if prior_work_pr:
+        if prior_work_pr and not verification_subject:
             recovery_routing["prior_work_pull_request"] = prior_work_pr
             recovery_routing["priorWorkPullRequest"] = prior_work_pr
+    if verification_subject:
+        recovery_routing["mergedVerificationSubject"] = verification_subject
     body = _string(issue.get("body"))
     title = _string(issue.get("title"))
     labels = issue.get("labels") if isinstance(issue.get("labels"), list) else []
@@ -5726,6 +5755,11 @@ async def _load_github_issue_preset_brief(
         brief_parts.append(body)
     if labels:
         brief_parts.append("Labels: " + ", ".join(str(label) for label in labels))
+    if verification_subject:
+        brief_parts.append("Verified merged source; verification-only continuation. "
+            f"Merge: {verification_subject['mergeSha']}; exact original PR: {verification_subject['prUrl']}. "
+            "Continue the retained missing acceptance proof without repository edits or another PR. "
+            "Prior verification requirements: " + "; ".join(verification_subject["remainingRequirements"]))
     preset_brief = "\n\n".join(part for part in brief_parts if part)
     artifact_path = _first_string(
         inputs.get("artifactPath"),
@@ -5750,6 +5784,7 @@ async def _load_github_issue_preset_brief(
         receipt = await _prepare_github_issue_claim(
             inputs=inputs, context=_context, repository=repository,
             issue_number=issue_number, service=github_service_factory(),
+            verification_subject=verification_subject,
         )
         inputs = {**inputs, **receipt.handoff()}
         _context = {**dict(_context or {}), "issue_claim_receipt": receipt}
@@ -5968,8 +6003,14 @@ async def check_github_issue_blockers(
             },
         )
     issue = _github_issue_payload(issue_data, repository)
+    from temporalio import activity
+    receipt = None
+    if activity.in_activity() or (_context or {}).get("execution_owner"):
+        receipt = await IssueClaimStore().for_execution(claim_owner(_context))
+    verification_only = isinstance(receipt, ClaimReceipt) and bool((receipt.finalization_json or {}).get("verification_input"))
     if (
-        _normalize_assessment_verdict(assessment_verdict)
+        not verification_only
+        and _normalize_assessment_verdict(assessment_verdict)
         and assessment_verdict != "FULLY_IMPLEMENTED"
     ):
         manual_only = _manual_only_declaration(assessment_payload)
@@ -5991,7 +6032,9 @@ async def check_github_issue_blockers(
         available=assessment_available,
         payload=assessment_payload,
     )
-    if assessment_failure is not None:
+    if assessment_failure is not None and not (
+        verification_only and assessment_available and _normalize_assessment_verdict(assessment_verdict)
+    ):
         return assessment_failure
     # This step runs before implementation. Keep completion-only dependencies
     # visible without treating them as start blockers. The final status and
@@ -7193,6 +7236,7 @@ async def _validate_post_merge_issue_handoff(
     expected_ref: str = "",
     admitted_workflow_id: str = "",
     retained_requirements: tuple[str, ...] = (),
+    retained_verification_pending: bool = False,
 ) -> str | _MergedUnverified | None:
     """Validate an actual merge, independently of assessment/verification prose.
 
@@ -7256,6 +7300,13 @@ async def _validate_post_merge_issue_handoff(
         )
     if not contained:
         return "The completion target no longer contains the merge; verify its current content before finalizing the issue"
+    if retained_verification_pending:
+        return _disclosure_preview(
+            "Retained verification obligations (repair proof unavailable)",
+            "\n".join(f"- {row}" for row in retained_requirements)
+            or "Exact accepted-repair proof of the original obligations is unavailable.",
+            merge_commit,
+        )
     if disclosure is None and retained_requirements:
         # An unmarked PR is not evidence of clearance when this exact
         # controlling claim already recorded unmet verification obligations.
@@ -7834,7 +7885,7 @@ async def _execute_brief_admission_claim(
         return result
 
 
-async def _prepare_github_issue_claim(*, inputs, context, repository, issue_number, service):
+async def _prepare_github_issue_claim(*, inputs, context, repository, issue_number, service, verification_subject=None):
     from moonmind.workflows.temporal.github_issue_claim_lease import (
         blocks_new_work,
         reservation_status,
@@ -7901,6 +7952,15 @@ async def _prepare_github_issue_claim(*, inputs, context, repository, issue_numb
         handoff = replace(handoff, predecessor_attempt_id=prior.attempt_id,
             predecessor_comment_id=str(comment["id"]), retry_remaining=lineage.retry_remaining,
             retry_history=tuple(parsed.attempt_id for _, parsed in prior_attempts))
+    if verification_subject:
+        if (handoff.predecessor_attempt_id != verification_subject.get("attemptId")
+            or (repository.casefold(), issue_number) != (verification_subject.get("repository"), verification_subject.get("issueNumber"))):
+            raise ActiveIssueClaimConflict("merged_verification_lineage_changed", evidence={"reasonCode": "merged_verification_lineage_changed"})
+        from dataclasses import replace
+        handoff = replace(handoff, next_action="verify",
+            remaining_requirements=tuple(verification_subject["remainingRequirements"]),
+            pr_url=verification_subject["prUrl"], pr_head=verification_subject["headSha"],
+            pr_base=verification_subject["baseRef"].removeprefix("refs/heads/"))
     handoff = with_lease(handoff)
     values = dict(owner=owner, repository=repository,
         issue_number=issue_number, attempt_id=attempt_id, actor_id=actor["actorId"],
@@ -7940,7 +8000,7 @@ async def _prepare_github_issue_claim(*, inputs, context, repository, issue_numb
                 await store.end_ownership(
                     prior.owner, prior.attempt_id, reason="reservation_expired"
                 )
-    return await IssueClaimStore().prepare(**values)
+    return await IssueClaimStore().prepare(**values, verification_subject=verification_subject)
 
 
 async def _apply_brief_claim_labels(
@@ -9059,11 +9119,52 @@ def _accepted_review_publication(inputs, context, receipt):
             gap = {
                 "prUrl": url, "headSha": head,
                 "remainingRequirements": requirements,
+                **retained_verification_bindings(
+                    requirements, previous.get("retainedObligations") or (),
+                ),
                 "verificationSummary": redact_comment_body(
                     _string(previous.get("verificationSummary"))
                 )[:1000],
             }
     return publication, review_eligible, gap
+
+
+def _retained_repair_identity(receipt, publication, gate):
+    """Positive proof for a new repair is bound to its exact accepted PR head."""
+    original = (receipt.finalization_json or {}).get("verification_input")
+    if not original or not publication or not isinstance(gate, Mapping):
+        return None
+    evidence = acceptance_evidence(gate)
+    if not (
+        gate.get("verdict") == "FULLY_IMPLEMENTED" and not gate.get("invalid")
+        and not gate.get("degraded") and evidence
+        and evidence.scope.source_ref.casefold() == f"{receipt.repository}#{receipt.issue_number}".casefold()
+        and evidence.subject.revision == publication["headSha"]
+        and evidence.subject.repository.casefold() == receipt.repository.casefold()
+        and evidence.is_current(datetime.now(timezone.utc))
+        and not validate_retained_verification(gate, original)
+    ):
+        return None
+    return {
+        "publication": publication,
+        "validUntil": evidence.freshness.valid_until.isoformat() if evidence.freshness.valid_until else None,
+    }
+
+
+def _valid_retained_repair_proof(recorded, pull_request) -> bool:
+    candidate = recorded.get("publication") or {}
+    proof = recorded.get("retained_verification_repair_proof") or {}
+    if not (
+        candidate and proof.get("publication") == candidate
+        and (candidate.get("prUrl"), candidate.get("headSha"))
+        == (pull_request.get("url"), pull_request.get("headSha"))
+    ):
+        return False
+    try:
+        expiry = proof.get("validUntil")
+        return expiry is None or datetime.fromisoformat(expiry) > datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        return False
 
 
 async def update_github_issue_status(
@@ -9090,11 +9191,24 @@ async def update_github_issue_status(
             publication = None
             if accepted_review:
                 publication, review_eligible, gap = accepted_review
-                # Persist before the first ownership or issue read can fail.
+                original = (receipt.finalization_json or {}).get("verification_input")
+                # Journal the accepted identity before reading the objective
+                # report, so an artifact outage cannot lose publication.
                 await IssueClaimStore().record_finalization(
                     receipt.owner, "publication", publication, publication_review_eligible=review_eligible,
                     publication_gap=gap,
                 )
+                if original:
+                    try:
+                        gate = await _objective_verification_payload(inputs, context)
+                        repair_proof = _retained_repair_identity(receipt, publication, gate)
+                    except Exception:
+                        repair_proof = None
+                    if repair_proof:
+                        await IssueClaimStore().record_finalization(
+                            receipt.owner, "publication", publication,
+                            publication_retained_proof=repair_proof,
+                        )
                 receipt = await IssueClaimStore().get(receipt.owner)
             elif _github_status_mode(inputs) == "finalize_after_pr_or_done":
                 publication = (receipt.finalization_json or {}).get("publication")
@@ -9158,7 +9272,16 @@ async def _update_github_issue_status(
     )
     issue_ref = f"{repository}#{issue_number}"
     require_verification = _github_status_requires_verification(inputs)
+    receipt = (_context or {}).get("issue_claim_receipt")
+    verification_input = (receipt.finalization_json or {}).get("verification_input") if isinstance(receipt, ClaimReceipt) else None
+    if verification_input and (_context or {}).get("verified_issue_claim") is not True:
+        return ToolResult(status="FAILED", outputs={"reasonCode": "controlling_claim_unavailable", "summary": "Verification continuation has no confirmed claim."})
     if mode in {"start", "in_progress"}:
+        if verification_input and assessment_available and _normalize_assessment_verdict(assessment_verdict):
+            return ToolResult(status="COMPLETED", outputs={
+                "issueRef": issue_ref, "decision": "skipped", "assessmentVerdict": assessment_verdict,
+                "summary": "The trusted brief already claimed this verification-only continuation.",
+            })
         assessment_failure = _github_assessment_failure(
             inputs,
             _context,
@@ -9186,29 +9309,58 @@ async def _update_github_issue_status(
     pull_request_url = _github_status_pull_request_url(inputs, _context)
     completion_verified = False
     if mode in {"done", "finalize_after_pr_or_done"}:
+        if verification_input and pull_request_url and mode != "done":
+            # A URL in a verifier report is not a new source publication.
+            accepted = (receipt.finalization_json or {}).get("publication") or {}
+            if accepted.get("prUrl") != pull_request_url:
+                return ToolResult(status="FAILED", outputs={"reasonCode": "verification_only_publication_denied", "summary": "No accepted source-repair candidate; a verification-only continuation cannot publish another PR."})
         if mode == "done" or not pull_request_url:
             if merged_pull_request is not None:
+                retained = _retained_review_requirements(
+                    (_context or {}).get("issue_claim_receipt"),
+                    url=_string(merged_pull_request.get("url")),
+                    head=_string(merged_pull_request.get("headSha")),
+                )
+                repair_pending = False
+                if verification_input:
+                    repair_pending = not _valid_retained_repair_proof(
+                        receipt.finalization_json or {}, merged_pull_request,
+                    )
+                    if repair_pending:
+                        retained = tuple(dict.fromkeys([*retained, *verification_input.get("remainingRequirements", ())]))
                 reason = await _validate_post_merge_issue_handoff(
                     github_service_factory(), repository=repository,
                     issue_ref=issue_ref, pull_request=merged_pull_request,
                     expected_ref=_string(inputs.get("completionTargetRef")),
                     admitted_workflow_id=_admitted_repository_workflow(_context),
-                    retained_requirements=_retained_review_requirements(
-                        (_context or {}).get("issue_claim_receipt"),
-                        url=_string(merged_pull_request.get("url")),
-                        head=_string(merged_pull_request.get("headSha")),
-                    ),
+                    retained_requirements=retained,
+                    retained_verification_pending=repair_pending,
                 )
             else:
                 gate = await _objective_verification_payload(inputs, _context)
+                async def read_completion_target(repo, ref):
+                    reader = github_service_factory()
+                    owner = _admitted_repository_workflow(_context)
+                    expected_ref = verification_input["baseRef"] if verification_input else ref
+                    if verification_input and ref and ref != expected_ref:
+                        raise ValueError("Verification continuation cannot change its completion target")
+                    target = await reader.read_repository_target(repo, expected_ref, admitted_workflow_id=owner)
+                    if verification_input and (
+                        target.get("ref") != expected_ref or not (
+                            target.get("revision") == verification_input["mergeSha"] or
+                            await reader.commit_is_ancestor(repo, verification_input["mergeSha"], target.get("revision", ""), admitted_workflow_id=owner)
+                        )
+                    ):
+                        raise ValueError("Completion target no longer contains the original merge")
+                    return target
+
                 reason = await validate_completion_target(
                     gate or {}, repository=repository, source_ref=issue_ref,
                     expected_ref=_string(inputs.get("completionTargetRef")),
-                    require_verified=True,
-                    read_target=lambda repo, ref: github_service_factory().read_repository_target(
-                        repo, ref, admitted_workflow_id=_admitted_repository_workflow(_context)
-                    ),
+                    require_verified=True, read_target=read_completion_target,
                 )
+                if not reason and verification_input:
+                    reason = validate_retained_verification(gate or {}, verification_input)
             if isinstance(reason, _MergedUnverified):
                 reconciliation = await _reconcile_merged_unverified_issue(
                     github_service_factory(), repository=repository, issue_number=issue_number,

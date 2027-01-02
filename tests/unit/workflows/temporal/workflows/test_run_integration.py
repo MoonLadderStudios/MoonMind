@@ -1083,18 +1083,20 @@ async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "provider,current,confirmed",
+    "provider,current,confirmed,verification_only",
     [
-        ("github", True, True),
-        ("jira", True, True),
-        ("jira", True, False),
-        ("github", False, True),
-        ("jira", False, True),
+        ("github", True, True, False),
+        ("github", True, True, True),
+        ("github", True, True, "without-assessment-ref"),
+        ("jira", True, True, False),
+        ("jira", True, False, False),
+        ("github", False, True, False),
+        ("jira", False, True, False),
     ],
-    ids=["github", "jira", "unconfirmed-jira", "retained-github", "retained-jira"],
+    ids=["github", "merged-verification-only", "merged-verification-without-assessment-ref", "jira", "unconfirmed-jira", "retained-github", "retained-jira"],
 )
 async def test_verified_issue_on_target_finishes_without_a_pr(
-    mock_run_workflow, monkeypatch, unverified_publication_gate, provider, current, confirmed,
+    mock_run_workflow, monkeypatch, unverified_publication_gate, provider, current, confirmed, verification_only,
 ):
     """The trusted status tool confirms landing even without a publisher step."""
     from moonmind.workflows.skills.tool_definitions import default_registry_tool_payload
@@ -1105,6 +1107,20 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
         "assessmentVerdict": "FULLY_IMPLEMENTED",
         "assessmentArtifactRef": "art_assessment",
     }
+    if verification_only:
+        owner._assessment_context["assessmentVerdict"] = "PARTIALLY_IMPLEMENTED"
+        if verification_only == "without-assessment-ref":
+            owner._assessment_context.pop("assessmentArtifactRef")
+            owner._publish_context["pullRequestUrl"] = "https://github.com/org/repo/pull/123"
+        owner._record_trusted_issue_context({
+            "trustedSource": "moonmind.github.get_issue",
+            "issueRef": "org/repo#7",
+            "mergedVerificationSubject": {
+                "prUrl": "https://github.com/org/repo/pull/7",
+                "mergeSha": "b" * 40,
+                "remainingRequirements": ["Verify AC-2"],
+            },
+        })
     gate = unverified_publication_gate
     binding = gate["validatedRefs"]["acceptance"]
     binding["completionTarget"].update(revision="abc", contentDigest="git-tree:abc")
@@ -1133,6 +1149,7 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
                 "instructions": "Verify the issue.",
                 "repositoryOperation": "read",
                 "selectedSkill": "moonspec-verify",
+                **({"annotations": {"requiresAssessmentVerdict": "FULLY_IMPLEMENTED"}} if verification_only else {}),
             },
         },
         _openclaw_node("publish", issueImplementRole="pull-request-handoff"),
@@ -1151,6 +1168,8 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
     calls = []
 
     async def activity(name, payload, **kwargs):
+        if name == "github_issue.renew_claim" and verification_only:
+            return {"status": "unclaimed"}
         if name == "artifact.read":
             if _normalize_payload(payload)["artifact_ref"] == _REGISTRY_SNAPSHOT_REF:
                 return json.dumps(registry).encode()
@@ -1168,6 +1187,8 @@ async def test_verified_issue_on_target_finishes_without_a_pr(
         previous = payload["invocation_payload"]["inputs"]["previousOutputs"]
         assert previous["moonSpecVerify"]["verdict"] == "FULLY_IMPLEMENTED"
         assert not previous.get("pullRequestUrl")
+        if verification_only:
+            assert previous["mergedVerificationSubject"]["mergeSha"] == "b" * 40
         if provider == "github":
             if current:
                 # The live check passed before the close. The receipt can
@@ -1291,11 +1312,13 @@ def test_issue_pr_handoff_requires_verified_target_without_pending_publication(
     [False, True],
     ids=["publication-allowed", "publication-blocked"],
 )
+@pytest.mark.parametrize("verification_mode", ["ordinary", "repair-admitted", "legacy-fence", "verification-only"])
 async def test_run_execution_stage_recovers_merge_handoff_from_publish_context(
     mock_run_workflow: MoonMindRunWorkflow,
     monkeypatch: pytest.MonkeyPatch,
     durable_handoff_patch_enabled: bool,
     publication_blocked: bool,
+    verification_mode: str,
 ) -> None:
     pull_request_url = "https://github.com/org/repo/pull/3343"
     merge_gate_urls: list[str | None] = []
@@ -1308,6 +1331,12 @@ async def test_run_execution_stage_recovers_merge_handoff_from_publish_context(
             "noCommitPublish": {"status": "no_commits"},
         }
     )
+    if verification_mode != "ordinary":
+        mock_run_workflow._trusted_issue_context = {
+            "mergedVerificationSubject": {"prUrl": "https://github.com/org/repo/pull/7"},
+        }
+        if verification_mode == "repair-admitted":
+            mock_run_workflow._publish_context["mergedVerificationRepairAdmitted"] = True
     if publication_blocked:
         mock_run_workflow._publish_context["publicationBlockedBy"] = (
             "moonspec_verify"
@@ -1365,8 +1394,11 @@ async def test_run_execution_stage_recovers_merge_handoff_from_publish_context(
         run_workflow_module.workflow,
         "patched",
         lambda patch_id: (
-            durable_handoff_patch_enabled
-            and patch_id == RUN_DURABLE_PUBLISH_CONTEXT_MERGE_HANDOFF_PATCH
+            (durable_handoff_patch_enabled
+             and patch_id == RUN_DURABLE_PUBLISH_CONTEXT_MERGE_HANDOFF_PATCH)
+            or (verification_mode != "ordinary" and patch_id == "run-merged-verification-only-v1")
+            or (verification_mode in {"repair-admitted", "verification-only"}
+                and patch_id == "run-merged-verification-publication-fence-v2")
         ),
     )
     monkeypatch.setattr(
@@ -1391,7 +1423,7 @@ async def test_run_execution_stage_recovers_merge_handoff_from_publish_context(
 
     expected_url = (
         pull_request_url
-        if durable_handoff_patch_enabled and not publication_blocked
+        if durable_handoff_patch_enabled and not publication_blocked and verification_mode != "verification-only"
         else None
     )
     expected_status = "published" if expected_url else "not_required"
@@ -7765,6 +7797,7 @@ def test_omnigent_publication_handoff_restores_implementation_without_remediatio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("completion_declared", [False, True])
+@pytest.mark.parametrize("repair_admitted", [False, True])
 @pytest.mark.parametrize("unverified, current", [(False, True), (True, True), (True, False)])
 async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_head(
     mock_run_workflow: MoonMindRunWorkflow,
@@ -7773,6 +7806,7 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
     unverified: bool,
     current: bool,
     completion_declared: bool,
+    repair_admitted: bool,
 ) -> None:
     if completion_declared:
         mock_run_workflow._trusted_issue_context = {
@@ -7780,6 +7814,12 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
             "issue": {"repository": "MoonLadderStudios/MoonMind", "number": 3815,
                       "body": "Completion depends on #3814."},
         }
+    if repair_admitted:
+        mock_run_workflow._trusted_issue_context = {
+            **(mock_run_workflow._trusted_issue_context or {}),
+            "mergedVerificationSubject": {"prUrl": "https://github.com/MoonLadderStudios/MoonMind/pull/7"},
+        }
+        mock_run_workflow._publish_context["mergedVerificationRepairAdmitted"] = True
     if unverified:
         mock_run_workflow._publish_context["moonSpecGate"] = unverified_publication_gate
     monkeypatch.setattr(
@@ -10881,6 +10921,7 @@ def test_issue_publication_handoff_preserves_unverified_requirement(
             "AC-2: Needs a GPU render host. Verifiable by: the repository's GPU CI lane"
         ]
         assert result["prHead"] == unverified_publication_gate["validatedRefs"]["acceptance"]["subject"]["revision"]
+        assert result["retainedObligations"] == [{"requirementId": "AC-2"}]
     else:
         assert result == {}
 

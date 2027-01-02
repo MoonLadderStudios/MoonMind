@@ -919,17 +919,19 @@ async def _reconcile_accepted_review(store, receipt, publication, service):
     await store.end_ownership(receipt.owner, receipt.attempt_id, reason="publication_review_confirmed")
 
 
-async def _merged_partial_preservation(receipt, handoff, service):
+async def _merged_partial_preservation(receipt, handoff, service, *, verification_only=False, released_verification=False, continued_verification=False, admitted_workflow_id=None):
     """Verify a historical PR is integrated, not a branch to resume."""
     from moonmind.workflows.temporal.github_issue_lifecycle import (
         SETTLED_RECOVERY_NEEDED,
+        SETTLED_CODE_REVIEW,
+        SETTLED_IN_PROGRESS,
         interpret_issue,
     )
 
     if (
-        handoff.activity != "awaiting-review"
-        or handoff.outcome != "implemented"
-        or handoff.next_action != "continue_review"
+        handoff.activity not in ({"preparing", "active"} if continued_verification else {"released"} if released_verification else {"awaiting-review"})
+        or handoff.outcome != ("in_progress" if continued_verification else "implemented")
+        or handoff.next_action not in ({"continue_review", "verify"} if verification_only else {"continue_review"})
         or handoff.saved_branch
         or handoff.saved_sha
     ):
@@ -937,9 +939,14 @@ async def _merged_partial_preservation(receipt, handoff, service):
     issue = await service.get_issue(repo=receipt.repository, issue_number=receipt.issue_number)
     if not issue.get("ok"):
         raise ValueError("merged_partial_issue_unavailable")
-    if interpret_issue(issue.get("issue") or {}).settled != SETTLED_RECOVERY_NEEDED:
+    expected = (SETTLED_IN_PROGRESS if continued_verification else
+        SETTLED_CODE_REVIEW if verification_only and not released_verification else SETTLED_RECOVERY_NEEDED)
+    labels = (issue.get("issue") or {}).get("labels") or []
+    if any((label.get("name") if isinstance(label, dict) else label) == "manual-only" for label in labels):
         raise ValueError("existing_handoff_requires_recovery")
-    workflow_id = receipt.owner.split("/", 1)[1]
+    if interpret_issue(issue.get("issue") or {}).settled != expected:
+        raise ValueError("existing_handoff_requires_recovery")
+    workflow_id = admitted_workflow_id or receipt.owner.split("/", 1)[1]
     try:
         pr = await service.read_pull_request(
             receipt.repository, handoff.pr_url, admitted_workflow_id=workflow_id
@@ -984,7 +991,175 @@ async def _merged_partial_preservation(receipt, handoff, service):
         "prHeadSha": head,
         "prBase": base,
         "preservationVerified": True,
+        **({"mergeSha": merge} if verification_only else {}),
     }
+
+
+async def _completed_verification_subject(client, receipt, handoff, now, store, service, state):
+    """Observe the completed owner and exact merged gap without granting a new claim."""
+    workflow_id = receipt.owner.split("/", 1)[1]
+    described = await client.get_workflow_handle(workflow_id).describe()
+    if described.status != WorkflowExecutionStatus.COMPLETED or not callable(getattr(described, "memo", None)):
+        raise ValueError("successful_owner_recorded_outcome")
+    memo = await described.memo()
+    if memo.get("objectiveOutcome") != "verification_blocked":
+        raise ValueError("successful_owner_recorded_outcome")
+    agents, completed, undispatched, runtimeless = await _closed_execution_tree(client, receipt, now)
+    if not completed:
+        raise ValueError("successful_owner_recorded_outcome")
+    preserved = await _merged_partial_preservation(receipt, handoff, service, verification_only=True)
+    await _runtime_no_work(store, agents, receipt, service, undispatched_agents=undispatched,
+        runtimeless_agents=runtimeless, compare_verdicts=state.setdefault("compareVerdicts", {}),
+        accepted_head=preserved["prHeadSha"])
+    from moonmind.workflows.temporal.story_output_tools import _disclosure_preview, redact_comment_body
+    disclosure = await service.read_pull_request_verification_disclosure(
+        receipt.repository, handoff.pr_url, head_sha=preserved["prHeadSha"],
+        admitted_workflow_id=workflow_id,
+    )
+    from moonmind.workflows.skills.acceptance_contract import retained_verification_bindings
+
+    requirements = list(handoff.remaining_requirements)
+    gap_record = (receipt.finalization_json or {}).get("publication_gap") or {}
+    typed = ()
+    if (gap_record.get("prUrl"), gap_record.get("headSha")) == (handoff.pr_url, preserved["prHeadSha"]):
+        requirements.extend(gap_record.get("remainingRequirements") or ())
+        typed = gap_record.get("retainedObligations") or ()
+        requirements.extend(gap_record.get("unboundRequirements") or ())
+    if disclosure:
+        gap = _disclosure_preview("Exact revision disclosure", disclosure, preserved["mergeSha"])
+        # The portable comment's preview is bounded, but the local typed
+        # ledger must not silently drop the 21st or a later disclosed ID.
+        requirements.extend([
+            redact_comment_body(line[2:].strip()) for line in disclosure.splitlines()
+            if line.startswith("- ") and line[2:].strip()
+        ] or (gap.remaining_evidence[:300],))
+    if not requirements:
+        raise ValueError("merged_verification_requirements_unavailable")
+    await _verify_current_verification_lineage(receipt, handoff, service, now)
+    return {
+        "repository": receipt.repository, "issueNumber": receipt.issue_number,
+        "attemptId": receipt.attempt_id, "ownerRunId": str(described.run_id),
+        "prUrl": handoff.pr_url, "headSha": preserved["prHeadSha"],
+        "mergeSha": preserved["mergeSha"], "baseRef": f'refs/heads/{preserved["prBase"]}',
+        "remainingRequirements": list(dict.fromkeys(row[:300] for row in requirements))[:20],
+        **retained_verification_bindings(requirements, typed),
+        "writersStopped": True, "preservationVerified": True,
+    }
+
+
+async def _verify_current_verification_lineage(receipt, handoff, service, now, *, settling=False):
+    comments = await service.list_issue_comments(repo=receipt.repository, issue_number=receipt.issue_number)
+    if not comments.get("ok") or not isinstance(comments.get("comments"), list):
+        raise ValueError("retry_lineage_unavailable")
+    all_comments = comments["comments"]
+    # Exact actor, comment identity and body are necessary even on a released
+    # receipt. A successor of any activity invalidates this historical subject.
+    own = [comment for comment in all_comments if str(comment.get("id")) == receipt.comment_id]
+    if len(own) != 1 or str((own[0].get("user") or {}).get("id")) != receipt.actor_id or own[0].get("body") != receipt.comment_body:
+        raise ValueError("merged_verification_comment_changed")
+    if not receipt.released:
+        inspect_claim_comments(receipt, all_comments)
+    lineage = reconstruct_from_comments(all_comments, expected_repository=receipt.repository,
+        expected_issue_number=receipt.issue_number, trusted_posters=[
+            (comment.get("user") or {}).get("login", "") for comment in all_comments
+            if str((comment.get("user") or {}).get("id")) == receipt.actor_id
+        ], max_attempts=handoff.retry_allowance, now_epoch=now.timestamp(), reset_authorizer_id=receipt.actor_id,
+        pending_outcome=(receipt.attempt_id, "implemented") if settling else None)
+    allowed = {"allowed", "budget_exhausted", "cooling_down"} if settling else {"allowed"}
+    if lineage.operator_hold or lineage.reason_code not in allowed or not lineage.lineage or lineage.lineage[-1].get("attemptId") != receipt.attempt_id:
+        raise ValueError("merged_verification_lineage_changed")
+    return lineage
+
+
+async def _settle_verification_subject(receipt, subject, *, from_settled, store, service, retry_remaining=None):
+    """Commit the immutable continuation subject before any shared release."""
+    from moonmind.workflows.temporal.activities.github_issue_finalization_activities import finalize_failed_attempt
+
+    await store.record_finalization(receipt.owner, "merged_verification_subject", subject)
+    receipt = await store.get(receipt.owner)
+    return await finalize_failed_attempt(
+        repository=receipt.repository, issue_number=receipt.issue_number,
+        execution_event="completed", from_settled=from_settled,
+        writer_evidence={
+            "writersStopped": True, "stopMethod": "runtime_quiescence",
+            "stopEvidence": f"Closed owner and descendants with preserved exact merged source: {receipt.owner}",
+        },
+        mutation_evidence={"pushOutcome": "confirmed", "prOutcome": "confirmed", "mergeOutcome": "confirmed"},
+        preservation_evidence={"saveMethod": "pr_head_verified", "prUrl": subject["prUrl"],
+            "prHeadSha": subject["headSha"], "prBase": subject["baseRef"].removeprefix("refs/heads/"), "preservationVerified": True},
+        disposition_evidence={"portableWorkSafe": True, "preservationVerified": True,
+            "mergedVerificationPreserved": True, "ownerEnded": True, "nextActionRecorded": True,
+            **({"retryRemaining": retry_remaining} if retry_remaining is not None else {})},
+        remaining_requirements=subject["remainingRequirements"], next_action="verify",
+        reason=f"Confirmed merge {subject['mergeSha']}; outstanding verification only. Preserve the exact subject and resume proof without another source PR.",
+        review_owner_ended=True, service=service, claim_store=store, claim_receipt=receipt,
+    )
+
+
+async def _continued_verification_subject(client, receipt, handoff, now, store, service, state):
+    """A stopped successor can retain the same subject, never grant fresh implementation."""
+    original = (receipt.finalization_json or {})["verification_input"]
+    if (
+        handoff is None or not receipt.confirmed or handoff.operator_hold
+        or handoff.predecessor_attempt_id != original.get("attemptId")
+        or (handoff.pr_url, handoff.pr_head) != (original.get("prUrl"), original.get("headSha"))
+        or (receipt.repository, receipt.issue_number) != (original.get("repository"), original.get("issueNumber"))
+    ):
+        raise ValueError("merged_verification_lineage_changed")
+    agents, _, undispatched, runtimeless = await _closed_execution_tree(client, receipt, now)
+    observed = await _merged_partial_preservation(receipt, handoff, service,
+        verification_only=True, continued_verification=True)
+    if (observed["mergeSha"], observed["prHeadSha"], observed["prBase"]) != (
+        original["mergeSha"], original["headSha"], original["baseRef"].removeprefix("refs/heads/")
+    ):
+        raise ValueError("merged_verification_candidate_changed")
+    await _runtime_no_work(store, agents, receipt, service,
+        undispatched_agents=undispatched, runtimeless_agents=runtimeless,
+        compare_verdicts=state.setdefault("compareVerdicts", {}), accepted_head=observed["prHeadSha"])
+    lineage = await _verify_current_verification_lineage(receipt, handoff, service, now, settling=True)
+    described = await client.get_workflow_handle(receipt.owner.split("/", 1)[1]).describe()
+    from moonmind.workflows.skills.acceptance_contract import retained_verification_bindings
+
+    requirements = list(original["remainingRequirements"])
+    requirements.extend(handoff.remaining_requirements)
+    bindings = retained_verification_bindings(requirements, original.get("retainedObligations") or ())
+    bindings["unboundRequirements"] = list(dict.fromkeys([
+        *original.get("unboundRequirements", ()), *bindings["unboundRequirements"],
+    ]))
+    return {
+        **original, **bindings, "sourceAttemptId": original.get("sourceAttemptId", original["attemptId"]),
+        "attemptId": receipt.attempt_id, "ownerRunId": str(described.run_id),
+        "remainingRequirements": list(dict.fromkeys(requirements))[:20],
+    }, min(lineage.retry_remaining, handoff.retry_remaining)
+
+
+async def released_verification_subject(repository, issue_number, store, service, *, completion_target="", admitted_workflow_id=None):
+    """Admit a candidate only from the positively released predecessor receipt."""
+    candidates = await store.released_verification_for_issue(repository, issue_number)
+    if not candidates:
+        return None
+    actor = await service.issue_claim_actor(repo=repository)
+    for receipt in candidates:
+        if not actor.get("ok") or actor.get("actorId") != receipt.actor_id:
+            continue
+        handoff = parse_attempt_comment(receipt.comment_body).handoff
+        subject = (receipt.finalization_json or {}).get("merged_verification_subject")
+        if (handoff is None or handoff.activity != "released" or not handoff.writers_stopped
+            or handoff.pending_disposition != "to_recovery_needed" or handoff.next_action != "verify"
+            or handoff.operator_hold or not subject or subject["attemptId"] != receipt.attempt_id
+            or (handoff.pr_url, handoff.pr_head) != (subject["prUrl"], subject["headSha"])
+            or (completion_target and completion_target != subject["baseRef"])):
+            continue
+        try:
+            await _verify_current_verification_lineage(receipt, handoff, service, datetime.now(UTC))
+            observed = await _merged_partial_preservation(receipt, handoff, service,
+                verification_only=True, released_verification=True, admitted_workflow_id=admitted_workflow_id)
+            if observed["mergeSha"] != subject["mergeSha"] or observed["prHeadSha"] != subject["headSha"]:
+                continue
+        except (ValueError, httpx.HTTPError):
+            continue
+        return dict(subject)
+    return None
 
 
 async def reconcile_local_claims(
@@ -1045,6 +1220,50 @@ async def reconcile_local_claims(
                     not receipt.announcement_started and not receipt.comment_id
                 )
                 recorded = parse_attempt_comment(receipt.comment_body).handoff
+                saved_subject = (receipt.finalization_json or {}).get("merged_verification_subject")
+                saved_plan = (receipt.finalization_json or {}).get("plan")
+                if (
+                    saved_subject and saved_plan
+                    and (saved_plan.get("transition") or {}).get("fromSettled") in {"code_review", "in_progress"}
+                    and saved_plan.get("disposition") == "to_recovery_needed"
+                    and (saved_plan.get("attempt_handoff") or {}).get("outcome") == "implemented"
+                ):
+                    result.update(await finalize_failed_attempt(
+                        repository=receipt.repository, issue_number=receipt.issue_number,
+                        from_settled=saved_plan["transition"]["fromSettled"], service=service or GitHubService(claim_owner=receipt.owner),
+                        claim_store=store, claim_receipt=receipt,
+                    ))
+                    continue
+                if (
+                    recorded is not None and recorded.activity == "awaiting-review"
+                    and recorded.outcome == "implemented" and recorded.pr_url
+                    and not recorded.operator_hold
+                    and not ((receipt.finalization_json or {}).get("publication") and not (receipt.finalization_json or {}).get("publication_review"))
+                    and (await client.get_workflow_handle(receipt.owner.split("/", 1)[1]).describe()).status == WorkflowExecutionStatus.COMPLETED
+                ):
+                    claim_service = service or GitHubService(claim_owner=receipt.owner)
+                    subject = await _completed_verification_subject(
+                        client, receipt, recorded, now, store, claim_service, state,
+                    )
+                    result.update(await _settle_verification_subject(
+                        receipt, subject, from_settled="code_review", store=store, service=claim_service,
+                    ))
+                    continue
+                if (
+                    receipt.confirmed
+                    and (receipt.finalization_json or {}).get("verification_input")
+                    and not (receipt.finalization_json or {}).get("publication")
+                    and not saved_plan
+                ):
+                    claim_service = service or GitHubService(claim_owner=receipt.owner)
+                    subject, remaining = await _continued_verification_subject(
+                        client, receipt, recorded, now, store, claim_service, state,
+                    )
+                    result.update(await _settle_verification_subject(
+                        receipt, subject, from_settled="in_progress", store=store,
+                        service=claim_service, retry_remaining=remaining,
+                    ))
+                    continue
                 completed = False
                 undispatched_agents = set()
                 runtimeless_agents = set()

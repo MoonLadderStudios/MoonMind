@@ -127,6 +127,17 @@ class IssueClaimStore:
             ).scalar_one_or_none()
             return ClaimReceipt.from_row(row) if row else None
 
+    async def released_verification_for_issue(self, repository: str, issue_number: int) -> list[ClaimReceipt]:
+        """Find local, positively released verification subjects (never infer remote stop)."""
+        async with self.sessions() as session:
+            rows = (await session.execute(select(GitHubIssueClaim).where(
+                GitHubIssueClaim.repository == repository.casefold(),
+                GitHubIssueClaim.issue_number == issue_number,
+                GitHubIssueClaim.released.is_(True),
+            ).order_by(GitHubIssueClaim.created_at.desc(), GitHubIssueClaim.owner.desc()).limit(32))).scalars().all()
+        return [ClaimReceipt.from_row(row) for row in rows
+                if (row.finalization_json or {}).get("merged_verification_subject")]
+
     async def pending_publication_for_issue(self, repository: str, issue_number: int) -> ClaimReceipt | None:
         """A saved review handoff remains pending even when its lease expires."""
         async with self.sessions() as session:
@@ -259,9 +270,10 @@ class IssueClaimStore:
         self, owner: str, phase: str, value: dict[str, Any], *,
         publication_review_eligible: bool = False,
         publication_gap: dict[str, Any] | None = None,
+        publication_retained_proof: dict[str, Any] | None = None,
     ) -> None:
         """Pin terminal intent, plan, confirmed observation, and released result."""
-        if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent"}:
+        if phase not in {"intent", "plan", "observation", "result", "publication", "publication_gate", "publication_review", "publication_label_intent", "merged_verification_subject"}:
             raise ValueError("Unknown claim finalization phase")
         async with self.locked(owner) as row:
             receipts = dict(row.finalization_json or {})
@@ -285,6 +297,13 @@ class IssueClaimStore:
                 # identity. A previously unavailable gate may be confirmed
                 # later, but an accepted identity never changes.
                 receipts["publication_gate"] = value
+            if publication_retained_proof:
+                if (
+                    phase != "publication" or not receipts.get("verification_input")
+                    or publication_retained_proof.get("publication") != value
+                ):
+                    raise ValueError("claim_publication_conflict: proof requires the exact verification repair")
+                receipts["retained_verification_repair_proof"] = publication_retained_proof
             if publication_gap:
                 if phase != "publication" or (
                     publication_gap.get("prUrl"), publication_gap.get("headSha")
@@ -293,12 +312,26 @@ class IssueClaimStore:
                 previous_gap = receipts.get("publication_gap") or {}
                 # Same-revision sparse retries cannot erase previously learned
                 # obligations. Authoritative disclosure may later clear them.
+                from moonmind.workflows.skills.acceptance_contract import retained_verification_bindings
+
+                requirements = list(dict.fromkeys([
+                    *(previous_gap.get("remainingRequirements") or ()),
+                    *publication_gap["remainingRequirements"],
+                ]))
+                bindings = retained_verification_bindings(
+                    requirements, [
+                        *(previous_gap.get("retainedObligations") or ()),
+                        *(publication_gap.get("retainedObligations") or ()),
+                    ],
+                )
+                bindings["unboundRequirements"] = list(dict.fromkeys([
+                    *previous_gap.get("unboundRequirements", ()),
+                    *publication_gap.get("unboundRequirements", ()),
+                    *bindings["unboundRequirements"],
+                ]))
                 receipts["publication_gap"] = {
-                    **publication_gap,
-                    "remainingRequirements": list(dict.fromkeys([
-                        *(previous_gap.get("remainingRequirements") or ()),
-                        *publication_gap["remainingRequirements"],
-                    ]))[:20],
+                    **publication_gap, **bindings,
+                    "remainingRequirements": requirements[:20],
                 }
             row.finalization_json = receipts
 
@@ -324,6 +357,7 @@ class IssueClaimStore:
         attempt_id: str,
         actor_id: str,
         comment_body: str,
+        verification_subject: Mapping[str, Any] | None = None,
     ) -> ClaimReceipt:
         async with self.sessions() as session:
             row = GitHubIssueClaim(
@@ -334,6 +368,7 @@ class IssueClaimStore:
                 actor_id=actor_id,
                 comment_body=comment_body,
                 confirmed=False,
+                **({"finalization_json": {"verification_input": dict(verification_subject)}} if verification_subject else {}),
             )
             session.add(row)
             try:

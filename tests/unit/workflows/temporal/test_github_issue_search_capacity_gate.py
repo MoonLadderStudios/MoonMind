@@ -130,12 +130,12 @@ async def provider_profile(journey, monkeypatch):
     [
         _manager_state(_profile(leases=1), pending=6),
         _manager_state(_profile(leases=1)),
-        _manager_state(_profile(cooldown_until=_in(10))),
+        lambda: _manager_state(_profile(cooldown_until=_in(10))),
         _manager_state(_profile(exclusive_maintenance_waiters=1)),
         _manager_state(_profile(pending_capacity_scope_ref="provider-scope:other")),
         _manager_state(_profile(launch_ready=False)),
         # A released 429 lease leaves its shared scope cooling down.
-        _manager_state(_profile(), scope={"cooldown_until": _in(10)}),
+        lambda: _manager_state(_profile(), scope={"cooldown_until": _in(10)}),
         _manager_state(_profile(), scope={"backpressure_state": "disabled"}),
         # A sibling profile on the same scope uses the scope's only unit.
         _manager_state(
@@ -164,7 +164,7 @@ async def test_search_defers_without_claiming_when_profile_cannot_start_work(
     journey, manager, state
 ):
     github, service, _sessions = journey
-    manager["state"] = state
+    manager["state"] = state() if callable(state) else state
 
     result = await _search(service, "default/capacity-gate")
 
@@ -186,8 +186,8 @@ async def test_search_defers_without_claiming_when_profile_cannot_start_work(
     [
         _manager_state(_profile()),
         _manager_state(_profile(leases=1, capacity=2), pending=3),
-        _manager_state(_profile(cooldown_until=_in(-1))),
-        _manager_state(_profile(), scope={"cooldown_until": _in(-1)}),
+        lambda: _manager_state(_profile(cooldown_until=_in(-1))),
+        lambda: _manager_state(_profile(), scope={"cooldown_until": _in(-1)}),
         # Unknown capacity is not saturation: admission keeps its own backoff.
         None,
         {"profiles": {}},
@@ -209,7 +209,7 @@ async def test_search_claims_normally_unless_saturation_is_observed(
     journey, manager, state
 ):
     github, service, _sessions = journey
-    manager["state"] = state
+    manager["state"] = state() if callable(state) else state
 
     result = await _search(service, "default/capacity-open")
 
