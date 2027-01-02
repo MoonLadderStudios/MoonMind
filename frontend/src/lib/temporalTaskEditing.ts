@@ -134,6 +134,7 @@ export type TemporalSubmissionDraft = {
   publishMode: string | null;
   mergeAutomationEnabled: boolean;
   reportOutputEnabled: boolean;
+  reviewOutputEnabled?: boolean;
   taskInstructions: string;
   runtimeCommand?: Record<string, unknown>;
   primarySkill: string | null;
@@ -1180,6 +1181,10 @@ export function buildTemporalSubmissionDraftFromExecution(
         taskMergeAutomation.enabled ||
         artifactTaskMergeAutomation.enabled,
     ),
+    reviewOutputEnabled: [
+      snapshotDraft.reviewOutput, params.reviewOutput, task.reviewOutput,
+      artifactParams.reviewOutput, artifactTask.reviewOutput,
+    ].find(value => typeof value === 'boolean') === true,
     reportOutputEnabled: booleanEnabledValue(
       snapshotReportOutput.enabled,
       reportOutput.enabled,

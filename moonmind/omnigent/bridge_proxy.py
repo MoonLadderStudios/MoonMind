@@ -212,6 +212,11 @@ class OmnigentSessionFacade(Protocol):
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    async def read_review_workspace_file(
+        self, session_id: str, path: str, max_bytes: int
+    ) -> bytes:
+        raise NotImplementedError
+
     async def get_resource(
         self, operation: str, session_id: str, value: str | None = None
     ) -> Any:
@@ -873,6 +878,25 @@ class OmnigentBridgeSessionProxy:
             ) from exc
         except OmnigentClientError as exc:
             raise _bridge_client_error(exc) from exc
+
+    async def read_review_workspace_file(
+        self, session_id: str, path: str, max_bytes: int
+    ) -> bytes:
+        """Read exact workspace-confined bytes, not owner-scope browser previews."""
+        from moonmind.workflows.review_sets import (
+            MAX_REVIEW_FILE_BYTES,
+            workspace_file_path,
+        )
+
+        self._require_proxy_mode()
+        if not 0 < max_bytes <= MAX_REVIEW_FILE_BYTES:
+            raise ValueError("invalid review file read limit")
+        return await self._client.get_workspace_file(
+            _safe_resource_identifier(session_id),
+            workspace_file_path(path),
+            max_bytes=max_bytes,
+            workspace_only=True,
+        )
 
     async def get_resource(
         self, operation: str, session_id: str, value: str | None = None

@@ -979,6 +979,7 @@ _ACTIVITY_HANDLER_ATTRS: dict[str, tuple[str, str]] = {
     "artifact.write_complete": ("artifacts", "artifact_write_complete"),
     "artifact.publish_report_bundle": ("artifacts", "artifact_publish_report_bundle"),
     "artifact.read": ("artifacts", "artifact_read"),
+    "artifact.review_set_refs": ("artifacts", "artifact_review_set_refs"),
     "execution.dependency_status_snapshot": (
         "artifacts",
         "execution_dependency_status_snapshot",

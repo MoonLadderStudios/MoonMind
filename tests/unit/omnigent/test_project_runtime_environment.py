@@ -228,3 +228,27 @@ def test_nonsecret_lookup_keys_remain_supported(monkeypatch):
         "PROJECT_LOOKUP_KEY": "entry-1",
         "PROJECT_PUBLIC_KEY": "public-data",
     }
+
+
+@pytest.mark.parametrize("harness_id", ["codex-native", "claude-native", "opencode-native"])
+def test_review_tool_capability_is_explicit_and_separate(harness_id):
+    from moonmind.security.mcp_tool_capabilities import verify_mcp_tool_capability
+
+    request = AgentExecutionRequest.model_validate({
+        "agentKind": "external", "agentId": "omnigent",
+        "correlationId": "workflow", "idempotencyKey": "idem",
+        "parameters": {"reviewOutput": True},
+    })
+    service = OmnigentRuntimeEnvironmentService(moonmind_url="http://moonmind:7000", signing_secret="secret")
+    plan = SimpleNamespace(payload=SimpleNamespace(harnessId=harness_id))
+    environment = service.mint(request=request, plan=plan, host_lease_ref="lease",
+                              capability_lifetime_seconds=300)
+    token = verify_mcp_tool_capability(environment["MOONMIND_REVIEW_TOOLS_BEARER_TOKEN"], secret="secret")
+    assert token.allows_tool("review.submit")
+    assert not token.allows_tool("jira.get_issue")
+    assert token.workflow_id == "workflow"
+    assert token.session_id == "lease"
+    request.parameters = {}
+    assert "MOONMIND_REVIEW_TOOLS_BEARER_TOKEN" not in service.mint(
+        request=request, plan=plan, host_lease_ref="lease", capability_lifetime_seconds=300,
+    )

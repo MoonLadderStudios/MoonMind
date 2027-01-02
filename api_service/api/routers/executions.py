@@ -12110,6 +12110,13 @@ async def _create_execution_from_workflow_request(
         payload.get("reportOutput"),
         payload.get("report_output"),
     )
+    review_flags = [
+        source["reviewOutput"] for source in (task_payload, payload)
+        if "reviewOutput" in source
+    ]
+    if any(type(flag) is not bool for flag in review_flags) or len(set(review_flags)) > 1:
+        raise HTTPException(status_code=422, detail="reviewOutput must be a consistent boolean")
+    review_output = review_flags[0] if review_flags else None
     normalized_tool = _normalize_task_tool(task_payload)
     deployment_skill_metadata = await _enrich_deployment_skill_metadata(
         session=session,
@@ -12170,6 +12177,8 @@ async def _create_execution_from_workflow_request(
         instructions = (
             instructions + _report_output_instruction(report_output_payload)
         ).strip()
+    if review_output is not None:
+        normalized_task_for_planner["reviewOutput"] = review_output
     if depends_on:
         normalized_task_for_planner["dependsOn"] = depends_on
     if instructions:
@@ -12554,6 +12563,8 @@ async def _create_execution_from_workflow_request(
         initial_parameters["storyOutput"] = dict(story_output_payload)
     if report_output_payload:
         initial_parameters["reportOutput"] = dict(report_output_payload)
+    if review_output is not None:
+        initial_parameters["reviewOutput"] = review_output
     if merge_automation_payload:
         initial_parameters["mergeAutomation"] = dict(merge_automation_payload)
     if instructions:
@@ -15512,7 +15523,7 @@ def _fresh_serialized_workflow_request(
         "instructions", "title", "runtime", "steps", "skill", "tool", "skills",
         "inputs", "inputAttachments", "publish", "git", "repoRef",
         "startingBranch", "branch", "dependsOn", "taskTemplate", "goalPreset",
-        "mergeAutomation", "reportOutput", "storyOutput", "remediation",
+        "mergeAutomation", "reportOutput", "storyOutput", "remediation", "reviewOutput",
     }:
         return None
     runtime = task.get("runtime")

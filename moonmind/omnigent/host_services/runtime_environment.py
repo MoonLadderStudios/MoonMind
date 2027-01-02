@@ -42,6 +42,7 @@ from moonmind.security.execution_fanout_capabilities import (
 )
 from moonmind.security.mcp_tool_capabilities import (
     JIRA_TOOLS_PURPOSE,
+    REVIEW_TOOLS_PURPOSE,
     mint_mcp_tool_capability,
     requires_jira_tools,
 )
@@ -104,6 +105,7 @@ class OmnigentRuntimeEnvironmentService:
         needs_fanout = EXECUTION_FANOUT_REQUIRED_CAPABILITY in required_capabilities
         needs_containers = "docker" in required_capabilities
         needs_jira_tools = requires_jira_tools(required_capabilities)
+        needs_review_tools = request.parameters.get("reviewOutput") is True
         context_environment = {}
         if (
             request.step_execution is not None
@@ -111,7 +113,7 @@ class OmnigentRuntimeEnvironmentService:
             and plan.payload.harnessId == "codex-native"
         ):
             context_environment["MOONMIND_CODEX_REQUIRE_CONTEXT"] = "1"
-        if not needs_fanout and not needs_containers and not needs_jira_tools:
+        if not any((needs_fanout, needs_containers, needs_jira_tools, needs_review_tools)):
             return {**deployment_project_environment(), **context_environment}
         try:
             require_execution_fanout_authorization(
@@ -240,6 +242,18 @@ class OmnigentRuntimeEnvironmentService:
             environment["MOONMIND_MCP_TOOLS_BEARER_TOKEN"] = mint_mcp_tool_capability(
                 secret=self._signing_secret,
                 purpose=JIRA_TOOLS_PURPOSE,
+                workflow_id=workflow_id,
+                agent_run_id=step_execution_id,
+                step_id=step_execution_id,
+                session_id=host_lease_ref,
+                runtime_id=runtime_id,
+                source_kind="omnigent",
+                lifetime_seconds=capability_lifetime_seconds,
+            )
+        if needs_review_tools:
+            environment["MOONMIND_REVIEW_TOOLS_BEARER_TOKEN"] = mint_mcp_tool_capability(
+                secret=self._signing_secret,
+                purpose=REVIEW_TOOLS_PURPOSE,
                 workflow_id=workflow_id,
                 agent_run_id=step_execution_id,
                 step_id=step_execution_id,

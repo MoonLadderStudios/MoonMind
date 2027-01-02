@@ -1097,8 +1097,22 @@ class OmnigentHttpClient:
         *,
         max_bytes: int = _MAX_RESOURCE_BYTES,
         on_read: Callable[[int], None] | None = None,
+        workspace_only: bool = False,
     ) -> bytes:
         def body_limit(response: httpx.Response) -> int:
+            if workspace_only:
+                # The pinned server defaults an owner-authenticated relative
+                # read to reach scope, which can follow outward symlinks.
+                # Require its explicit scope acknowledgment before the first
+                # byte; old hosts that ignore the parameter fail closed.
+                scope = response.headers.get("X-Omnigent-File-Scope", "")
+                disposition = response.headers.get("content-disposition", "").partition(";")[0]
+                if scope.strip().lower() != "workspace" or disposition.strip().lower() != "attachment":
+                    raise OmnigentClientError(
+                        "Omnigent did not acknowledge a workspace-confined raw download",
+                        failure_class="integration_error",
+                    )
+                return max_bytes
             if not _is_json_resource_response(response):
                 return max_bytes
             # A JSON preview is larger than the content it carries: base64 adds
@@ -1109,7 +1123,8 @@ class OmnigentHttpClient:
         response = await self._request_resource(
             f"/v1/sessions/{quote(session_id, safe='')}"
             "/resources/environments/default/filesystem/"
-            f"{quote(path, safe='')}?download=true",
+            f"{quote(path, safe='')}?download=true"
+            + ("&scope=workspace" if workspace_only else ""),
             body_limit=body_limit,
             on_read=on_read,
         )

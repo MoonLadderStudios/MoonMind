@@ -3283,6 +3283,19 @@ describe("Task Create MM-641 authoring validation", () => {
       expect(disclosureSummary("report")).toBe("Report: off");
     });
 
+    it("requests review sets only when explicitly enabled, including on recurring workflows", async () => {
+      renderWithClient(<WorkflowStartPage payload={withAttachmentPolicy()} />);
+      await screen.findByLabelText("Instructions");
+      expect((screen.getByLabelText("Submit review set") as HTMLInputElement).checked).toBe(false);
+      await fillOptionValues();
+      fireEvent.click(screen.getByLabelText("Submit review set"));
+      expect(disclosureSummary("review-output")).toBe("Required");
+      const request = await submitAndCapture();
+      const payload = request.payload as { task: Record<string, unknown>; reviewOutput?: boolean };
+      expect(payload.reviewOutput).toBe(true);
+      expect(payload.task.reviewOutput).toBe(true);
+    });
+
     it("summarizes the values a collapsed disclosure holds", async () => {
       renderWithClient(<WorkflowStartPage payload={withAttachmentPolicy()} />);
       await fillOptionValues();
