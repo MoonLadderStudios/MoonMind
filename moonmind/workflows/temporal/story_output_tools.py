@@ -7128,13 +7128,19 @@ class _MergedUnverified:
     remaining_evidence: str
     merge_sha: str
     remaining_requirements: tuple[str, ...] = ()
+    # Prerequisites are live GitHub observations, not revision-bound verifier
+    # obligations. Record their current state in the claim summary and read it
+    # again on retry rather than importing it into retained disclosure rows.
+    recheckable_prerequisites: bool = False
     summary = (
         "The pull request merged into the completion target. Unverified criteria "
         "remain, so MoonMind withheld issue completion."
     )
 
 
-def _disclosure_preview(source: str, section: str, merge_sha: str) -> _MergedUnverified:
+def _disclosure_preview(
+    source: str, section: str, merge_sha: str, *, recheckable_prerequisites: bool = False,
+) -> _MergedUnverified:
     # Keep PR prose out of the decision. Redact before truncating so a split
     # credential cannot slip through, and leave the full report on the PR.
     text = " ".join(redact_comment_body(section).split())
@@ -7146,6 +7152,7 @@ def _disclosure_preview(source: str, section: str, merge_sha: str) -> _MergedUnv
     )[:20]
     return _MergedUnverified(
         f"{source}: {text}" if text else f"See {source}.", merge_sha, requirements,
+        recheckable_prerequisites,
     )
 
 
@@ -7280,6 +7287,7 @@ async def _validate_post_merge_issue_handoff(
             "Current issue prerequisites",
             "\n".join(f"- {requirement}" for requirement in requirements),
             merge_commit,
+            recheckable_prerequisites=True,
         )
     return None
 
@@ -7325,10 +7333,12 @@ async def _reconcile_merged_unverified_issue(
             return observed
         # Retain exact names where the authenticated report supplies bullet
         # rows. Sparse/legacy prose still yields a pointer to the full report.
-        remaining = tuple(dict.fromkeys((
-            *prior.remaining_requirements,
-            *(reason.remaining_requirements or (reason.remaining_evidence[:300],)),
-        )))[:20]
+        remaining = prior.remaining_requirements
+        if not reason.recheckable_prerequisites:
+            remaining = tuple(dict.fromkeys((
+                *remaining,
+                *(reason.remaining_requirements or (reason.remaining_evidence[:300],)),
+            )))[:20]
         handoff = replace(
             prior, pr_head=head, next_action="verify", remaining_requirements=remaining,
             verification_summary=(

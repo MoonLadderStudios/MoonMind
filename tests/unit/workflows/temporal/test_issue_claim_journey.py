@@ -202,6 +202,10 @@ async def journey(tmp_path, monkeypatch, request):
                 state["state"] = "open"
                 self.respond(self.issue())
                 return
+            if self.path.endswith("/issues/3970") and payload == {"state": "closed"}:
+                state["state"] = "closed"
+                self.respond(self.issue())
+                return
             if "/issues/comments/" not in self.path:
                 self.respond({}, 404)
                 return
@@ -378,6 +382,14 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
         return "", "No deployment credential"
 
     monkeypatch.setattr(GitHubService, "resolve_github_token", only_claimant)
+    async def admitted_issue_headers(self, token, *, repo, admitted_workflow_id,
+                                     operation, action):
+        assert self._claim_owner == context["execution_owner"]
+        assert admitted_workflow_id == "parent"
+        assert repo == "example/repo" and operation == "read"
+        return {"Authorization": "Bearer fixture-only"}, None
+
+    monkeypatch.setattr(GitHubService, "_operation_headers", admitted_issue_headers)
     monkeypatch.setattr(GitHubService, "check_issue_label_readiness", AsyncMock(return_value={"ready": True}))
     repo = inputs["repository"]
     head, merge = "a" * 40, "b" * 40
@@ -464,6 +476,84 @@ async def test_unverified_native_close_restores_only_claimed_issue(journey, monk
     else:
         assert handoff.next_action == "continue_review"
     assert state["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dependency_unavailable", [False, True])
+async def test_merged_completion_dependency_gap_is_rechecked_after_claim_handoff(
+    journey, monkeypatch, dependency_unavailable,
+):
+    from unittest.mock import AsyncMock
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
+
+    state, service, sessions = journey
+    repo = "example/repo"
+    inputs = {"repository": repo, "issueNumber": 3970}
+    context = {"execution_owner": "default/parent", "admittedWorkflowId": "parent"}
+    brief = await tools.load_github_issue_preset_brief(
+        inputs, context, github_service_factory=lambda: service,
+    )
+    assert brief.status == "COMPLETED"
+    head, merge = "a" * 40, "b" * 40
+    url = f"https://github.com/{repo}/pull/7"
+    review = await tools.update_github_issue_status(
+        {**inputs, "mode": "code_review", "requireVerification": False},
+        {**context, "previousOutputs": {"pullRequestUrl": url, "headSha": head,
+                                        "baseBranch": "main"}},
+        github_service_factory=lambda: service,
+    )
+    assert review.status == "COMPLETED", review.outputs
+    state.update(
+        body="Completion depends on #3971.",
+        extra_state={"state": "open", "labels": [], "comments": []},
+        state="closed", native_closure={
+            "__typename": "ClosedEvent", "id": "closed-3970",
+            "stateReason": "COMPLETED", "closer": {
+                "__typename": "PullRequest", "number": 7,
+                "repository": {"nameWithOwner": repo}, "mergeCommit": {"oid": merge},
+            },
+        },
+    )
+    if dependency_unavailable:
+        state["failed_read_path"] = "/repos/example/repo/issues/3971"
+    monkeypatch.setattr(service, "_operation_headers", AsyncMock(
+        return_value=({"Authorization": "Bearer fixture-only"}, None),
+    ))
+    monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value={
+        "number": 7, "title": "Implement #3970", "body": "Refs #3970",
+        "state": "closed", "merged": True, "merge_commit_sha": merge,
+        "base": {"ref": "main"}, "head": {"ref": "work", "sha": head,
+                                          "repo": {"full_name": repo}},
+    }))
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure",
+                        AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "read_repository_target", AsyncMock(
+        return_value={"ref": "refs/heads/main", "revision": merge},
+    ))
+    merged = {"repo": repo, "number": 7, "url": url, "headSha": head,
+              "headBranch": "work", "baseBranch": "main"}
+    first = await tools.update_github_issue_status(
+        {**inputs, "mode": "done"}, context, github_service_factory=lambda: service,
+        merged_pull_request=merged,
+    )
+    assert first.outputs["reasonCode"] == "merged_unverified", first.outputs
+    assert state["state"] == "open"
+    receipt = await IssueClaimStore(sessions).get(context["execution_owner"])
+    handoff = parse_attempt_comment(receipt.comment_body).handoff
+    assert handoff.next_action == "verify"
+    assert not handoff.remaining_requirements
+    assert "prerequisite" in handoff.verification_summary.casefold()
+
+    state["extra_state"]["state"] = "closed"
+    state.pop("failed_read_path", None)
+    final = await tools.update_github_issue_status(
+        {**inputs, "mode": "done"}, context, github_service_factory=lambda: service,
+        merged_pull_request=merged,
+    )
+    assert final.status == "COMPLETED", final.outputs
+    assert state["state"] == "closed"
+    assert "status: done" in state["labels"]
+    assert state.get("reopens", 0) == 1
 
 
 @pytest.mark.asyncio
