@@ -267,6 +267,24 @@ def test_daemon_workspace_chown_argv_pins_target_and_runtime_owner():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "locator",
+    [None, {"kind": "sandbox"}, {"kind": "sandbox", "workspaceId": "../bad"}],
+)
+async def test_repository_clone_invalid_locator_reports_launch_failure(tmp_path, locator):
+    async def no_clone(*args, **kwargs):
+        raise AssertionError("invalid locator must fail before clone")
+
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=no_clone, workspace_root=tmp_path,
+    )
+    request = _request({"workspaceLocator": locator, "repository": "owner/repo"})
+    request.step_execution = SimpleNamespace(workflow_id="workflow-1", step_execution_id="step-1")
+    with pytest.raises(HarnessPlatformError, match="workspace locator"):
+        await materializer.materialize(request, plan=SimpleNamespace(payload=SimpleNamespace()))
+
+
+@pytest.mark.asyncio
 async def test_materializer_clones_missing_sandbox_workspace_via_daemon(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -321,7 +339,9 @@ async def test_materializer_clones_missing_sandbox_workspace_via_daemon(
     argv, clone_input = captured[0]
     assert argv[0] == "docker"
     assert f"{materializer._workspace_volume}:/work" in argv
-    assert "/work/temporal_sandbox/" + workspace_id + "/repo" in argv
+    clone_target = argv[-3]
+    assert clone_target.startswith(f"/work/temporal_sandbox/{workspace_id}/")
+    assert clone_target != f"/work/temporal_sandbox/{workspace_id}/repo"
     joined = " ".join(argv)
     assert "https://x-access-token:" not in joined
     assert "https://github.com/MoonLadderStudios/MoonMind.git" in joined
@@ -329,7 +349,7 @@ async def test_materializer_clones_missing_sandbox_workspace_via_daemon(
     assert "dependabot/npm_and_yarn/multi-2181bdc769" in joined
     assert captured[1][0][-2:] == [
         f"{_CONTROLLED_UID}:{_CONTROLLED_GID}",
-        "/work/temporal_sandbox/" + workspace_id + "/repo",
+        clone_target,
     ]
     assert captured[1][1] is None
     record = SandboxWorkspaceRecordStore(tmp_path).load(workspace_id)
@@ -1092,14 +1112,75 @@ async def test_materializer_retries_transient_clone_dns_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_materializer_retries_clone_timeout_without_reusing_partial_head(
+    tmp_path, monkeypatch, persistent,
+):
+    import asyncio
+
+    targets = []
+    delays = []
+    candidate = tmp_path / "temporal_sandbox" / _workspace_id() / "repo"
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    async def runner(argv, input_bytes=None):
+        if input_bytes is None:
+            return 0, "", ""
+        target = tmp_path / argv[-3].removeprefix("/work/")
+        targets.append(target)
+        (target / ".git").mkdir(parents=True)
+        (target / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        if persistent or len(targets) == 1:
+            raise TimeoutError
+        # The Docker client died on the first attempt. A late write by
+        # that container must never land in the published checkout.
+        if targets[0].exists():
+            (targets[0] / "late").write_text("incomplete")
+        (target / "complete").write_text("ready")
+        return 0, "", ""
+
+    async def fake_token():
+        return "selected-token"
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=runner, workspace_root=tmp_path,
+        repository_credential_service=_SelectedRepositoryCredentials(fake_token),
+    )
+    request = _request({
+        "workspaceLocator": {
+            "kind": "sandbox", "workspaceId": _workspace_id(), "relativePath": "repo",
+        },
+        "repository": "MoonLadderStudios/MoonMind",
+        "branch": "main",
+    })
+    launch = materializer.materialize(
+        request, plan=object(), runtime_uid=_CONTROLLED_UID, runtime_gid=_CONTROLLED_GID,
+    )
+    if persistent:
+        with pytest.raises(HarnessPlatformError, match="clone.*timed out"):
+            await launch
+        assert not candidate.exists()
+        assert delays == [2, 4, 8]
+    else:
+        await launch
+        assert (candidate / "complete").read_text() == "ready"
+        assert not (candidate / "late").exists()
+        assert delays == [2]
+    assert len(set(targets)) == len(delays) + 1
+    assert all(not target.exists() for target in targets)
+
+
+@pytest.mark.asyncio
 async def test_materializer_retries_clone_interrupted_mid_transfer(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
     """A clone cut off mid-transfer retries instead of failing the run.
 
     Regression for a Batch PR Resolver run whose initial clone died with an
-    HTTP/2 stream cancel and ``early EOF``. A clone has no remote side
-    effects and starts from an emptied target, so retrying it is safe.
+    HTTP/2 stream cancel and ``early EOF``. Each retry starts from a fresh target.
     """
     import asyncio
     import pathlib
@@ -1122,8 +1203,9 @@ async def test_materializer_retries_clone_interrupted_mid_transfer(
         if input_bytes is not None:
             local = tmp_path / pathlib.Path(argv[-3].removeprefix("/work/"))
             if len([c for c in calls if c[0] == "docker"]) == 1:
-                # The interrupted clone leaves a partial ``.git`` behind.
+                # Git creates HEAD before receiving the advertised objects.
                 (local / ".git" / "objects").mkdir(parents=True, exist_ok=True)
+                (local / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
                 return (
                     128,
                     "",
@@ -1135,7 +1217,7 @@ async def test_materializer_retries_clone_interrupted_mid_transfer(
                     "fatal: early EOF\n"
                     "fatal: fetch-pack: invalid index-pack output",
                 )
-            assert not local.exists(), "partial clone must be removed before retry"
+            assert not local.exists(), "retry must never reuse the partial clone"
             local.mkdir(parents=True, exist_ok=True)
             (local / "README.md").write_text("cloned", encoding="utf-8")
             return 0, "", ""
@@ -1252,82 +1334,68 @@ async def test_materializer_gives_up_after_repeated_transient_clone_failures(
 
 
 @pytest.mark.asyncio
-async def test_materializer_reuses_overlapping_completed_checkout(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
-    """An overlapping materialization's success is reused, never deleted.
-
-    If another invocation completes the checkout during this attempt's
-    backoff, cleanup must not recursively delete that valid checkout.
-    """
+@pytest.mark.parametrize("foreign_writer", [False, True])
+async def test_materializer_reuses_overlapping_completed_checkout(tmp_path, foreign_writer):
+    """Serialize sibling preparations and protect an unexpected destination."""
     import asyncio
-    import pathlib
 
-    _real_sleep = asyncio.sleep
-
-    async def _no_sleep(_delay: float) -> None:
-        await _real_sleep(0)
-
-    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-
-    materializer = OmnigentWorkspaceMaterializer(
-        command_runner=None, workspace_root=tmp_path  # type: ignore[arg-type]
-    )
-
-    calls: list[list[str]] = []
+    candidate = tmp_path / "temporal_sandbox" / _workspace_id() / "repo"
+    calls = []
+    cloning = asyncio.Event()
+    finish = asyncio.Event()
 
     async def racing_runner(argv, input_bytes=None):
         calls.append(argv)
         if input_bytes is not None:
-            target = tmp_path / pathlib.Path(argv[-3].removeprefix("/work/"))
-            if len([c for c in calls if c[0] == "docker"]) == 1:
-                # The overlapping invocation wins during our backoff: leave
-                # a completed checkout behind, then report our own DNS error.
-                (target / ".git").mkdir(parents=True, exist_ok=True)
-                (target / ".git" / "HEAD").write_text(
-                    "ref: refs/heads/main\n", encoding="utf-8"
-                )
-                (target / "README.md").write_text("theirs", encoding="utf-8")
-                return (
-                    128,
-                    "",
-                    "Cloning into '/work/temporal_sandbox/abc/repo'...\n"
-                    "fatal: unable to access "
-                    "'https://github.com/MoonLadderStudios/MoonMind.git/': "
-                    "Could not resolve host: github.com",
-                )
-            raise AssertionError("completed checkout must be reused, not recloned")
+            target = tmp_path / argv[-3].removeprefix("/work/")
+            (target / ".git").mkdir(parents=True)
+            (target / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            cloning.set()
+            await finish.wait()
+            (target / "README.md").write_text("ours")
         return 0, "", ""
 
-    object.__setattr__(materializer, "_runner", racing_runner)
+    async def fake_token():
+        return "selected-token"
 
-    async def fake_token(*args, **kwargs):
-        return "tok" * 5
-
-    materializer._repository_credentials = _SelectedRepositoryCredentials(fake_token)
-    workspace = await materializer.materialize(
-        _request(
-            {
-                "workspaceLocator": {
-                    "kind": "sandbox",
-                    "workspaceId": _workspace_id(),
-                    "relativePath": "repo",
-                },
-                "repository": "MoonLadderStudios/MoonMind",
-                "branch": "main",
-            }
-        ),
-        runtime_uid=_CONTROLLED_UID,
-        runtime_gid=_CONTROLLED_GID,
-        plan=object(),
+    materializer = OmnigentWorkspaceMaterializer(
+        command_runner=racing_runner, workspace_root=tmp_path,
+        repository_credential_service=_SelectedRepositoryCredentials(fake_token),
     )
+    request = _request({
+        "workspaceLocator": {
+            "kind": "sandbox", "workspaceId": _workspace_id(), "relativePath": "repo",
+        },
+        "repository": "MoonLadderStudios/MoonMind",
+        "branch": "main",
+    })
 
-    assert workspace["kind"] == "bind"
-    # One clone attempt plus the ownership handoff; no second clone.
+    async def prepare():
+        return await materializer.materialize(
+            request, plan=object(), runtime_uid=_CONTROLLED_UID, runtime_gid=_CONTROLLED_GID,
+        )
+
+    first = asyncio.create_task(prepare())
+    await asyncio.wait_for(cloning.wait(), timeout=5)
+    if foreign_writer:
+        (candidate / ".git").mkdir(parents=True, exist_ok=True)
+        (candidate / ".git" / "HEAD").write_text("ref: refs/heads/other\n")
+        (candidate / "README.md").write_text("theirs")
+        finish.set()
+        with pytest.raises(HarnessPlatformError, match="destination already exists"):
+            await first
+        assert (candidate / "README.md").read_text() == "theirs"
+        assert (candidate / ".git" / "HEAD").read_text() == "ref: refs/heads/other\n"
+    else:
+        second = asyncio.create_task(prepare())
+        await asyncio.sleep(0)
+        finish.set()
+        for workspace in await asyncio.gather(first, second):
+            assert workspace["kind"] == "bind"
+        assert (candidate / "README.md").read_text() == "ours"
+        assert (candidate / ".git" / "HEAD").exists()
+    # One successful clone and ownership handoff, even for overlapping calls.
     assert len(calls) == 2
-    kept = tmp_path / "temporal_sandbox" / _workspace_id() / "repo"
-    assert (kept / "README.md").read_text(encoding="utf-8") == "theirs"
-    assert (kept / ".git" / "HEAD").exists()
 
 
 @pytest.mark.asyncio

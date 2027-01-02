@@ -356,6 +356,11 @@ async def test_jira_finalizer_uses_same_live_target_contract(
     ]
     completed = await update_jira_issue_status(inputs, jira_service_factory=Jira)
     assert completed.status == "COMPLETED", completed.outputs
+    assert completed.outputs["sideEffect"]["operation"] == "jira.transition"
+    assert completed.outputs["sideEffect"]["target"] == "EX-1"
+    unchanged = await update_jira_issue_status(inputs, jira_service_factory=Jira)
+    assert unchanged.outputs["decision"] == "already_satisfied"
+    assert "sideEffect" not in unchanged.outputs
     assert calls == ["finish"]
 
 

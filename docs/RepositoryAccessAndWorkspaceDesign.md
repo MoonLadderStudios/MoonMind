@@ -189,7 +189,7 @@ Endpoint and egress policy apply to anonymous access too: embedded credentials, 
 
 ### CONTRACT-011 Every source uses the same contained workspace lifecycle
 
-All sources use server-generated locators, authoritative storage, ownership handoff, quotas, cleanup authority, and remote-Docker path translation. Preparation is idempotent and verifies content before recording completion; an existing directory is not evidence of a finished clone, and partial content is not launched. Scratch initializes local Git only when its output profile needs it, with a neutral identity and no remote; non-Git checkpoints do not fabricate commits.
+All sources use server-generated locators, authoritative storage, ownership handoff, quotas, cleanup authority, and remote-Docker path translation. Preparation is idempotent and verifies content before recording completion. A timed-out clone may keep writing after the client exits, so retries use fresh staging directories. Only a successful checkout moves into the workspace. Scratch initializes Git with a neutral identity and no remote only when needed. Non-Git checkpoints do not fabricate commits.
 
 Attempt-owned roots, including scratch and self-contained restores, receive the selected runtime UID/GID before readiness; existing-workspace grants retain their owner's permissions. Materialized repositories receive deployment commit identity in repository-local config after projection, using the documented default when undeclared.
 
