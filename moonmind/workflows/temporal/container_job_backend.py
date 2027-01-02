@@ -3266,10 +3266,8 @@ class DockerContainerJobBackend:
                     # not merely the directory validation. A grant admitted
                     # meanwhile could change what the mount hides.
                     store = SandboxWorkspaceRecordStore(self._workspace_root)
-                    lock = store.claims_locked(locator.workspace_id)
-                    # The existing bounded synchronous lock cannot be
-                    # abandoned by cancellation while acquisition is in flight.
-                    with lock:
+                    # Reuse cancellation-safe acquisition off the event loop.
+                    async with store.materialization_locked(locator.workspace_id):
                         return await self._create_container(request)
                 return await self._create_container(request)
         return await self._create_container(request)

@@ -1269,3 +1269,65 @@ async def test_late_workspace_data_refuses_nested_mount(tmp_path, monkeypatch):
         await backend.create_container(request)
     assert not any(command[0] == "create" for command in commands)
     assert (_workspace(request) / "generated" / "late.bin").read_bytes() == b"keep"
+
+
+@pytest.mark.asyncio
+async def test_same_workspace_scratch_creates_serialize_without_blocking_loop(tmp_path):
+    import asyncio
+
+    commands = []
+    first = _workspace_scratch_request(tmp_path)
+    second = first.model_copy(deep=True, update={
+        "job_id": SIBLING_ID, "ownership_token": f"{SIBLING_ID}:v1",
+    })
+    entered = asyncio.Event()
+
+    async def first_runner(args):
+        if args[0] == "create":
+            entered.set()
+            await asyncio.sleep(0.05)
+        return await _runner(commands)(args)
+
+    launch_one = asyncio.create_task(
+        _backend(tmp_path, commands, command_runner=first_runner).create_container(first)
+    )
+    await entered.wait()
+    launch_two = asyncio.create_task(_backend(tmp_path, commands).create_container(second))
+    await asyncio.gather(launch_one, launch_two)
+    assert sum(command[0] == "create" for command in commands) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelled_scratch_claim_waiter_does_not_orphan_workspace_lock(tmp_path):
+    import asyncio
+
+    commands = []
+    first = _workspace_scratch_request(tmp_path)
+    second = first.model_copy(deep=True, update={
+        "job_id": SIBLING_ID, "ownership_token": f"{SIBLING_ID}:v1",
+    })
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_runner(args):
+        if args[0] == "create":
+            entered.set()
+            await release.wait()
+        return await _runner(commands)(args)
+
+    held = asyncio.create_task(
+        _backend(tmp_path, commands, command_runner=held_runner).create_container(first)
+    )
+    await entered.wait()
+    waiter = asyncio.create_task(_backend(tmp_path, commands).create_container(second))
+    await asyncio.sleep(0.02)
+    waiter.cancel()
+    release.set()
+    await held
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert sum(command[0] == "create" for command in commands) == 1
+    # A fresh attempt still acquires the original lock; cancellation did not
+    # leave the acquisition thread able to claim it in the background.
+    await _backend(tmp_path, commands).create_container(second)
+    assert sum(command[0] == "create" for command in commands) == 2
