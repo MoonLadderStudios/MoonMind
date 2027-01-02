@@ -3,13 +3,13 @@
 Owners: MoonMind Engineering
 Canonical for: the Schedules dashboard page, its recurring schedule table and sidebar, its group of one-time runs that have not started, schedule detail workspace composition, and shell/workspace list display behavior for schedules
 
-The page name, the one-time group, and labels are a proposed design. The running dashboard calls this page Recurring and lists recurring schedules only.
+The page name, the one-time group, categories, Last result, and optional columns are a proposed design. The running dashboard calls this page Recurring, lists recurring schedules only, and always shows Provider Profile, Repository, Model, and Effort.
 
 ---
 
 ## 1. Purpose
 
-Schedules answers one question: what is set to run later? It lists recurring schedules, and above them any one-time runs that have not started yet.
+Schedules answers two questions: what is set to run later, and how did each schedule's last run turn out? It lists recurring schedules, and above them any one-time runs that have not started yet.
 
 The page helps operators scan, create, inspect, edit, pause, resume, manually run, and delete recurring workflow schedules. It should reuse the Workflows list/detail mental model: a full table for scanning many items, a sidebar for adjacent navigation after selecting an item, and a detail page for controlling the selected entity.
 
@@ -155,25 +155,26 @@ Desktop table columns:
 | --- | --- |
 | Schedule | Schedule name linked to detail; column filter. |
 | State | Active, Paused, Waiting for provider, or Needs attention; column filter. |
-| Provider Profile | Saved target's Provider Profile reference; column filter and server sorting. |
-| Repository | Saved repository name; column filter. |
-| Model | Saved admitted model, falling back to authored runtime model or tier. |
-| Effort | Saved admitted effort, falling back to authored runtime effort. |
 | Cadence / Timezone | Human-readable cadence with raw cron tooltip; column filter. |
 | Next run | Next occurrence time; server sorting. |
+| Last result | How the newest finished run ended, and when, linked to that run; `-` until one finishes. Each set the run submitted for [review](./ReviewPage.md) adds a link, such as `Review 4 images`, which names the decision once there is one. |
+| Provider Profile (optional) | Saved target's Provider Profile reference; column filter and server sorting. |
+| Repository (optional) | Saved repository name; column filter. |
+| Model (optional) | Saved admitted model, falling back to authored runtime model or tier. |
+| Effort (optional) | Saved admitted effort, falling back to authored runtime effort. |
 | Actions | Run now and pause/resume when available. |
 
 Rules:
 
 1. The first column is the primary accessible link to `/schedules/{definitionId}`; row click may be supported, but the schedule name remains a normal link.
-2. Column order keeps identity and state before saved runtime metadata and next timing.
+2. Columns lead with what the schedule is, whether it is active, when it runs, and how it last went. Optional columns are off by default. **View options** in the Actions header turns them on, as in Workflows, and remembers the choice.
 3. The `State` column uses the dashboard status pill style family; `Needs attention` is visually distinct without relying on color alone.
-4. Dispatch errors remain on detail, with overview attention indicated by State.
+4. State says whether the schedule can start runs; Last result says what a run achieved, with the same status pill as Workflows. Starting a run is not a result, so a skipped, deferred, or failed dispatch never fills the column; State flags the last two, and detail explains them. While a newer run is going, the cell also says `Running`.
 5. Provider Profile, repository, model, and effort use separate columns. The API resolves each schedule's `providerProfile`, so the column shows exactly what its filter and sort use. It prefers the admitted snapshot reference or top-level provider identity, and never reports an agent-profile identity as a Provider Profile.
 6. Raw target payload belongs in detail, not the table.
 7. The table uses the same density, header, border, hover, focus, loading, empty, and error visual language as Workflows.
 8. The empty state explains that schedules can be created from the workflow page; the shell retains its create action.
-9. The table must not fetch per-run workflow details or show spawned workflow steps, logs, artifacts, or diagnostics.
+9. Last results arrive with the list response, read for the whole page at once. The table must not fetch runs one by one or show spawned workflow steps, logs, artifacts, or diagnostics.
 
 ---
 
@@ -184,16 +185,21 @@ Filter fields are Schedule, State, Provider Profile, Target, Repository, Cadence
 Rules:
 
 1. Filter controls belong to columns where possible; Schedule, State, Provider Profile, Repository, and Cadence / Timezone have desktop column filters.
-2. There is no standalone desktop Filters button. On the mobile card layout, an icon-only filter entry opens the filter sheet even before a filter is applied. Existing active chips can also reopen their filter sheet, including filters retained in older URLs.
-3. Active filter chips summarize applied filters and reopen the corresponding filter section.
+2. There is no standalone desktop Filters button. On the mobile card layout, an icon-only filter entry, with View options beside it, opens the filter sheet even before a filter is applied. Existing active chips can also reopen their filter sheet, including filters retained in older URLs.
+3. Active filter chips summarize applied filters, including those on hidden columns, and reopen the corresponding filter section.
 4. Filter and page-size changes reset pagination to the first page.
 5. Filtering, sorting, and cursor pagination are server-authoritative, so the table can present them as ordering across the full result set.
 6. URL query parameters preserve filters, page size, cursor, sort, and safe return context.
 7. URL state must not include raw target payloads, prompts, secrets, logs, artifacts, or large detail data.
 
-### 10.1 Labels
+### 10.1 Categories
 
-Labels are optional words people type in a schedule's edit form, such as `accounting` or `website`, to organize a long list. They can filter the table by label or group it by label, which folds many similar schedules into one group. MoonMind suggests no labels and gives none a meaning. While no schedule has a label, the page shows nothing about labels.
+A schedule can have one **Category**: a short name for the kind of work, such as `Game art` or `Marketing`. There is one rather than several, so every schedule belongs to exactly one group. Create and the schedule editor have the same optional field, where people type a new name or pick one already in use. Matching ignores case and outer spaces, so a category never appears twice.
+
+1. **View options** switches the table between **All schedules** and **By category** and remembers the choice. The switch appears once any schedule has a category.
+2. By category shows each category with its name and count, in alphabetical order. Groups can be closed, and stay closed on the next visit. Schedules without a category come last, under **No category**, so none goes missing.
+3. The server does the grouping, as it does the sorting, so a count covers the whole group and a closed group takes no room on the page.
+4. MoonMind suggests no categories and keeps no list of them to manage: a category exists while a schedule uses it. It never affects permissions, credentials, or how a run executes.
 
 ---
 
@@ -218,7 +224,7 @@ Rules:
 1. The sidebar uses the shared `CollectionSidebar` shell, header, row metrics, selected/focus states, divider, scrolling, and localized state components, so it reads as the first-column slice of the full table rather than cards, a menu, or a separate navigation rail.
 2. It is the first content-region column and is never wrapped inside the detail frame or a centered page container.
 3. Sidebar rows link to `/schedules/{definitionId}`; the active row exposes `aria-current="page"`.
-4. The sidebar reuses the table's list query and cached data.
+4. The sidebar reuses the table's list query and cached data, including its category groups.
 5. Sidebar failures do not block selected detail from rendering, and detail failures do not erase a loaded sidebar.
 6. The sidebar header row remains visible during loading, empty, and error states.
 7. Rows show an accessible Active or Paused icon, without next-run text; dispatch attention remains in detail and the full table State.
@@ -289,7 +295,7 @@ These actions operate on the recurring schedule definition unless explicitly sta
 | --- | --- | --- |
 | Create | Shell or sidebar heading | Starts recurring schedule creation at `/workflows/new?scheduleMode=recurring`. |
 | Open detail | Table row or sidebar row | Navigates to `/schedules/{definitionId}`. |
-| Edit schedule | Detail | Edits definition fields such as name, description, enabled, cron, timezone, policy, and supported target parameters. |
+| Edit schedule | Detail | Edits definition fields such as name, description, category, enabled, cron, timezone, policy, and supported target parameters. |
 | Run now | Table row or detail | Creates an immediate manual run from the definition. |
 | Pause / Resume | Table row or detail | Disables or re-enables future automatic dispatch without deleting prior runs. |
 | Delete schedule | Detail | Stops future recurring runs by deleting or disabling the definition and Temporal schedule. |
@@ -363,7 +369,7 @@ The admitted operator can manage every instance schedule; the UI
 must use the returned action fields and disabled reasons rather than infer
 permissions from scope or owner fields. Delete additionally requires the
 runtime-config route. Rows carry nested `target` metadata rather than a compact
-target summary.
+target summary, and gain the proposed `category` and `lastResult` fields.
 
 ---
 
@@ -373,7 +379,7 @@ Create can start a workflow once, at a set time or after a delay. Until it start
 
 ```text
 One-time runs
-  Draft release notes      Tomorrow, 9:00 AM      codex_work      Cancel
+  Draft release notes      Tomorrow, 9:00 AM      Cancel
 
 Recurring schedules
   Nightly code scan        Active                 ...
@@ -382,13 +388,15 @@ Recurring schedules
 Rules:
 
 1. The group appears only when a run is waiting. With none, the page shows the recurring table alone, without a heading for either kind.
-2. Each row shows the workflow's name, start time, and Provider Profile, with **Cancel**. The name opens the normal Workflow detail page.
+2. Each row shows the workflow's name and start time, with **Cancel**. The name opens the normal Workflow detail page.
 3. A run leaves the group when it starts or is canceled. A paused run has not started, so it stays and is marked paused. Workflows lists the run the whole time.
 4. Cancel asks for confirmation, then uses the workflow's own cancel action and permission.
 5. The group has no way to change a start time, because [no endpoint changes it](../Temporal/TemporalScheduling.md#63-api-contract). To move a run, cancel it and create it again.
-6. Runs started by a recurring schedule never appear in the group, even while they briefly hold the same waiting state.
+6. A run that a recurring schedule started never appears in the group or gets its Cancel action, even when it was due at the same time as a one-time run.
 
-The group needs no new storage. It reads the executions list filtered to `stateIn=scheduled`, separately from the recurring schedule request, so neither can hide the other when it fails, and the table's filters, counts, and paging cover recurring schedules only. The page orders these runs itself after reading all of them, because Temporal's SQL visibility store rejects `ORDER BY`.
+The group needs no new storage, but the server must tell the two kinds apart. A recurring run also holds the `scheduled` state, for a moment or for as long as it is paused, so `stateIn=scheduled` alone would list it here, and list rows do not say where a run came from. The executions list therefore needs a filter by origin. Temporal already records it: a run that a schedule started, including by Run now, carries `TemporalScheduledById`, which its visibility store can filter on.
+
+The group loads separately from the recurring schedules, so neither can hide the other when it fails, and the table's filters, counts, and paging cover recurring schedules only. The page orders these runs itself after reading all of them, because Temporal's SQL visibility store rejects `ORDER BY`.
 
 ---
 
@@ -399,6 +407,7 @@ Full table states:
 | State | Behavior |
 | --- | --- |
 | One-time runs unavailable | Say so in one line with Retry above the table; while loading or with none waiting, show nothing. |
+| Last results unavailable | Show `Unavailable` in the column and keep the rest of each row. |
 | Loading | Preserve the table header and show table skeletons. |
 | Empty | Show `No recurring schedules yet. Create one from the workflow page.`; the shell keeps its create action. |
 | Filtered empty | Show `No recurring schedules match the current filters.` and keep filters editable. |
@@ -435,7 +444,7 @@ Mobile:
 
 1. Use a card-list-to-standalone-detail flow without the desktop list display control or sidebar.
 2. Creation remains available in shell navigation.
-3. Cards include schedule name, state, cadence, next run, Provider Profile, repository, model, and effort. One-time runs are cards above them.
+3. Cards include schedule name, state, cadence, next run, last result, and any optional columns turned on. One-time runs are cards above them.
 4. Mobile detail keeps the same actions and run-history behavior.
 
 ---
@@ -474,9 +483,11 @@ Implementation should add or preserve tests for these behaviors:
 8. Selecting a schedule from the table navigates to `/schedules/{definitionId}`.
 9. Direct desktop visits to `/schedules/{definitionId}` render the schedule sidebar by default; it lists recurring schedules, not workflows, and the active row exposes `aria-current="page"`.
 10. Sidebar failure does not prevent authorized detail from rendering, and detail failure does not erase a loaded sidebar.
-11. A waiting one-time run appears in its own group, never in the recurring table or sidebar, and leaves when it starts or is canceled. With none waiting, the group is not rendered.
+11. A waiting one-time run appears in its own group, never in the recurring table or sidebar, stays while paused, and leaves when it starts or is canceled. A recurring run due at the same time never appears there. With none waiting, the group is not rendered.
 12. Run-history rows link to Workflow detail when spawned workflow IDs are available.
 13. Delete confirmation copy says prior workflow executions and artifacts remain available.
 14. Mobile does not expose non-rendered desktop sidebar controls.
 15. Keyboard users can operate the radio group and receive deterministic focus after navigation; reduced-motion settings avoid large layout animations.
 16. Unauthorized schedules never appear in table rows, sidebar rows, first-row fallback, remembered selections, or pinned current rows.
+17. A run that started and then failed shows as failed in Last result, and the list request alone fills the column.
+18. By category shows every matching schedule exactly once, including those without a category, and the choice survives a reload.

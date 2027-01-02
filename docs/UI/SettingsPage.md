@@ -50,7 +50,6 @@ The detailed Provider Profile create and edit form is described in [ProviderProf
 Settings list
   Providers & Secrets
   Skills
-  Security assessments
   Operations
   Advanced
     Agents
@@ -191,11 +190,11 @@ Creation uses one standard form with progressive disclosure, described in [Provi
 
 Editing uses the same form. Initial advanced-options state, the collapsed effective-policy summary, and draft preservation are described in sections 3 and 7 of [ProviderProfileCreation.md](./ProviderProfileCreation.md); connection and readiness are shown separately from that summary, so `Using recommended settings` does not mean connected or launch ready.
 
-### 7.2 Advanced settings and Security assessments
+### 7.2 Advanced settings and Security
 
 New-work Harness, publish mode and Provider Profile defaults belong to Providers & Secrets → New Work Defaults; Create preselects their saved values and a submission that omits one falls back to it. Remaining descriptor-driven controls, such as Aggregate Host Limit, are listed directly on Operations: the whole page is advanced, so they sit behind no disclosure, and `#advanced` stays their link target. Both retain the same catalog keys, validation, reset, audit and draft guards. Collapsing the New Work Defaults disclosure retains an edited draft. Browser-local Dashboard preferences can be reset in Operations without changing server configuration.
 
-Security assessments is a separate workspace in the Settings list, with Assessments, Targets and Reports. It carries the longer name because "Security" under Settings would suggest passwords and sign-in. Targets reuses the saved assessment project/environment and authorization editors. Target context does not confer access; authorization remains a separate, explicit grant with validity and scope. Assessment launches and resumptions use existing workflow admission and detail actions, not a second runner. Reports link to retained evidence rather than copying it into another store, and the same reports appear in [Review](./ReviewPage.md). When the preset catalog is disabled, Assessments and Reports still load direct security assessment work and state that preset-based history is unavailable. Access checks remain those of the corresponding settings resources.
+Security is its own workspace with a masthead link, not a page in the Settings list, because running assessments and reading findings is work rather than setup. It has Assessments, Targets and Reports. Targets reuses the saved assessment project/environment and authorization editors. Target context does not confer access; authorization remains a separate, explicit grant with validity and scope. Assessment launches and resumptions use existing workflow admission and detail actions, not a second runner. Reports link to retained evidence rather than copying it into another store. When the preset catalog is disabled, Assessments and Reports still load direct security assessment work and state that preset-based history is unavailable. Access checks remain those of the corresponding settings resources.
 
 ### 7.3 Operations
 

@@ -3,7 +3,7 @@
 Owners: MoonMind Engineering
 Canonical for: dashboard navigation, reusable collection sidebars, workspace geometry, and the shared workflow and schedule entity-detail frame
 
-This document defines durable desired state. Its navigation is a proposed design: the running dashboard still reaches most pages from a Settings dropdown, names the Schedules page Recurring, and has no Review page.
+This document defines durable desired state. Its navigation is a proposed design: the running dashboard still reaches most pages from a Settings dropdown, names the Schedules page Recurring, and has no Review page or direct Security link.
 
 ## 1. Purpose
 
@@ -24,7 +24,7 @@ The desktop workspace has two ordered regions below the masthead:
 └──────────────────────────┴───────────────────────────────────────────┘
 ```
 
-1. The permanent masthead holds **Workflows**, **Schedules**, **Review**, **Create**, and the **Settings** gear. Every other page is in the Settings list (section 3).
+1. The permanent masthead holds **Workflows**, **Schedules**, **Review**, **Security**, **Create**, and the **Settings** gear. Every other page is in the Settings list (section 3).
 2. A **collection sidebar**, when the route owns one, is the first child of the route workspace and lists only entities from the active collection.
 3. The primary pane begins immediately after the left column and consumes the remaining width.
 4. A route shows at most one left column, either a collection sidebar or the Settings list, and never places it inside the detail frame.
@@ -39,10 +39,10 @@ The masthead and the Settings list are React-owned by `DashboardShell`, use rout
 
 | Place | Pages, in order |
 | --- | --- |
-| Masthead links | **Workflows** (`/workflows`), **Schedules** (`/schedules`), **Review** (`/review`) |
+| Masthead links | **Workflows** (`/workflows`), **Schedules** (`/schedules`), **Review** (`/review`), **Security** (`/security`) |
 | Masthead button | **Create** (`/workflows/new`) |
 | Masthead gear, named **Settings** | opens Providers & Secrets, with the Settings list beside it |
-| Settings list | **Providers & Secrets** (`/settings/providers-secrets`), **Skills** (`/skills`), **Security assessments** (`/security`), **Operations** (`/settings/operations`) |
+| Settings list | **Providers & Secrets** (`/settings/providers-secrets`), **Skills** (`/skills`), **Operations** (`/settings/operations`) |
 | Settings list, under **Advanced** | **Agents** (`/omnigent/agents`), **Policies** (`/omnigent/policies`), **Run files** (`/artifacts`) |
 
 A page's route does not depend on where it is listed, so moving a page between these places keeps bookmarks and links working.
@@ -52,6 +52,7 @@ Masthead rules:
 1. Links carry an icon and a text label, with unmistakable active-route treatment. The gear is active on every route in the Settings list, including detail routes.
 2. Brand/home control, environment, version, and account utilities stay visually separate from the page links.
 3. On phones, one masthead menu holds the same links followed by the Settings list, in the same order. Pages do not repeat the list.
+4. Security keeps its Assessments, Targets, and Reports as tabs inside the page. Its link is left out when the deployment does not offer it.
 
 ### 3.1 Settings list
 
@@ -60,7 +61,6 @@ The Settings list is a plain, always-visible list rather than a menu, so every p
 1. It is the left column of every page it links to on desktop. The open page has `aria-current="page"` and a cue other than color.
 2. A Skills detail route shows the Skills sidebar in its place, at the same width, and the breadcrumb `Settings / Skills / {name}` leads back.
 3. Pages this deployment does not offer are left out, and so is **Advanced** when nothing is under it. If availability cannot be checked, the list shows every page and says so rather than disappearing.
-4. Tabs inside a page, such as Targets and Reports in Security assessments, stay in that page.
 
 ## 4. Shared collection sidebar primitive
 
@@ -180,7 +180,7 @@ All rails, filters, rows, mode controls, tabs, and actions are keyboard reachabl
 
 Representative frontend tests must prove:
 
-1. the masthead links to Workflows, Schedules, Review, Create, and Settings; the Settings list links to every other page, in the same order on desktop and in the phone menu;
+1. the masthead links to Workflows, Schedules, Review, Security, Create, and Settings; the Settings list links to every other page, in the same order on desktop and in the phone menu;
 2. masthead links and the gear share common active/focus behavior, and the gear is active on every route in the Settings list;
 3. each route has at most one left column, which is the first content-region column and is not inside a centered/max-width wrapper;
 4. Workflow, Schedules, and Skills adapters share the same sidebar shell and state components;

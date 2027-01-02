@@ -117,7 +117,8 @@ The page needs the following schedule data:
 | `id` / `definitionId` | Route key and product identity |
 | `name` | Page title and editable schedule name |
 | `description` | Page subtitle and editable description |
-| `labels` | Proposed: words the user types to organize the list |
+| `category` | Proposed: optional [category](./RecurringSchedulesPage.md#101-categories) that groups the list |
+| `lastResult` | Proposed, for list rows: the newest finished run's workflow ID, end time, state, outcome, and review sets, and whether a newer run is going |
 | `enabled` | Active/paused state |
 | `cron` | Cadence configuration |
 | `timezone` | Cadence timezone |
@@ -166,7 +167,7 @@ Editable fields:
 
 - schedule name
 - description
-- [labels](./RecurringSchedulesPage.md#101-labels)
+- [category](./RecurringSchedulesPage.md#101-categories) and [Send to Review](./ReviewPage.md#2-what-appears), both proposed
 - enabled/paused state
 - cron expression, optionally filled from a natural-language description with **Convert to cron** ([conversion](../Temporal/WorkflowSchedulingGuide.md#natural-language-conversion))
 - timezone

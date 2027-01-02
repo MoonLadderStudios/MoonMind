@@ -340,6 +340,7 @@ When the user selects "Set up recurring schedule", the panel expands to show:
 3. **Cron preview** — human-readable label (e.g., "Every day at 2:00 AM Pacific")
 4. **Timezone** — dropdown of common IANA timezones + search
 5. **Enabled** — toggle (default: on)
+6. **Category** — proposed and optional; see [Categories](../UI/RecurringSchedulesPage.md#101-categories)
 
 Advanced policy options (overlap, catchup, jitter) are deferred to the schedule detail page after creation to keep the submit form simple.
 
@@ -385,7 +386,7 @@ Each time a Temporal Schedule fires:
 
 - a new workflow execution is created with a fresh `workflowId`
 - `taskId == workflowId` for the newly created execution
-- the execution starts with `mm_state=initializing` (or `scheduled` if per-run `start_delay` is applied)
+- the execution reports `mm_state=scheduled` for a moment, or for as long as it is paused, then `initializing`
 - Schedule detail pages show the run history, linking each run to its workflow detail page
 
 ### 6.3 Schedule list and detail routes

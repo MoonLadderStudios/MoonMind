@@ -94,7 +94,7 @@ The dashboard relies on two generated outputs:
 | `/schedules`, `/schedules/{definitionId}` | Schedules and recurring schedule detail (see [RecurringSchedulesPage.md](./RecurringSchedulesPage.md)) |
 | `/review` | Proposed page for judging what runs produce (see [ReviewPage.md](./ReviewPage.md)) |
 | `/skills`, `/skills/{skillId}` | Agent skill management |
-| `/security/{assessments\|targets\|reports}` | Security assessments |
+| `/security/{assessments\|targets\|reports}` | Security assessments, their targets, and their reports |
 | `/settings/*` | Configuration pages (see [SettingsPage.md](./SettingsPage.md)) |
 | `/oauth-terminal` | OAuth terminal sessions (the only place xterm.js is used) |
 | `/artifacts`, `/omnigent/agents`, `/omnigent/policies` | Files saved by runs, agent definitions, and policies |

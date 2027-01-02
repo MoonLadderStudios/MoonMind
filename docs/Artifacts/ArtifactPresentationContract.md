@@ -427,4 +427,4 @@ Clients honor `raw_access_allowed` and `default_read_ref`, avoid forbidden retri
 
 ## 15. Retention and pinning
 
-Retention semantics are owned by the artifact system. The UI shows retention class and expiry where useful, shows pinned state prominently on important outputs and reports, and does not imply permanence unless an artifact is pinned or under long retention. Pins are set by the producers that own a retention decision; there is no operator pin API, though the proposed Review page needs one. When the API returns tombstones, deleted artifacts render as unavailable rather than silently disappearing from historical context.
+Retention semantics are owned by the artifact system. The UI shows retention class and expiry where useful, shows pinned state prominently on important outputs and reports, and does not imply permanence unless an artifact is pinned or under long retention. Pins are set by the producers that own a retention decision; there is no operator pin API. When the API returns tombstones, deleted artifacts render as unavailable rather than silently disappearing from historical context.
