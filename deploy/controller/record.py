@@ -313,6 +313,16 @@ class OperationStore:
             operation["status"] = "pending"
         return self._write(operation)
 
+    def fail_resource_activation(
+        self, operation_id: str, *, reason: str, unverified: bool = False
+    ) -> dict:
+        """Do not automatically repeat a scoped apply with uncertain effects."""
+        operation = self.record_attempt_error(operation_id, error=reason)
+        operation["status"] = "failed"
+        operation["autoAttemptsExhausted"] = True
+        operation["resourceActivationUnverified"] = unverified
+        return self._write(operation)
+
     def begin_retry(self, operation_id: str) -> dict:
         """Start a fresh bounded attempt group for a failed operation.
 

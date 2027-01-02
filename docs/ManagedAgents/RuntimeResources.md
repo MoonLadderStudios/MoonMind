@@ -42,6 +42,63 @@ Installation never renames the directory used by the Compose bind mount and
 never removes previous packages. Retain those packages while jobs or recovery
 may still need them.
 
+### Add one approved private source at idle
+
+For an already activated package on a controller-managed installation, stage a
+complete proposed package without selecting it:
+
+```bash
+moonmind runtime-resources install /path/to/proposed-package --project-dir . --stage-only
+```
+
+The returned manifest's parent directory names its immutable package digest.
+The proposed package must preserve every existing source, cache, service
+connection, environment literal, and local build context. Add one private
+registry source by exact digest with an existing authorized credential ref,
+plus one safe session environment setting whose value is its source ref. This
+operation cannot create or widen a credential grant. The existing selected
+package digest and the target digest belong in an operator request file:
+
+```json
+{
+  "stack": "moonmind",
+  "currentDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "targetDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "sessionKey": "ASSET_PREPARATION_IMAGE",
+  "principalType": "user",
+  "principalId": "authorized-owner-id",
+  "operationId": "add-asset-preparer"
+}
+```
+
+Inspect the exact source and target services without changing the deployment:
+
+```bash
+python deploy/controller/bootstrap.py resource-plan --request request.json
+```
+
+When the deployment is idle and the operator has approved this addition, use
+`resource-apply` with the same request. It rechecks the live package, installed
+immutable application image, rendered and running service configuration,
+current private-image grant and Temporal workflow state under the ordinary
+controller lock. The controller writes only the activation pointer and
+recreates the API/runtime worker without dependencies, image pulls or builds.
+Do not run a concurrent host package install or submit new work during this
+short maintenance window. An active or unavailable workflow observation
+refuses the change. If verification fails, it attempts to restore the previous
+pointer and consumers; if work appeared meanwhile, restoration of the running
+consumers is deferred rather than interrupting it. Inspect the operation before
+retrying an uncertain result; a lost response is observed or resubmitted using
+the same operation ID. Neither package is discarded. An explicitly selected
+resource file, unknown release configuration, or preexisting Compose drift is
+not eligible for the scoped operation.
+
+Successful configuration readback does not prove the image can run. Complete
+qualification using a permitted managed workflow selecting that source, and
+retain its image digest and job evidence. The controller records this smoke as
+unverified until it is exercised; it does not launch a private workload during
+an infrastructure configuration apply.
+
 ## Resource document
 
 The envelope has `schemaVersion: 1` and optional `imageSources`, `cacheSources`,
