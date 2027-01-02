@@ -527,3 +527,190 @@ async def test_review_submission_identity_and_previous_set_are_run_scoped(enviro
             first["reviewSetRef"],
             second["reviewSetRef"],
         }
+
+
+# Synthetic tiny images generated locally; actual GIF/AVIF container bytes,
+# not just their magic prefixes.
+_REVIEW_GIF_B64 = "R0lGODlhAgACAPAAAP8AAAAAACH5BAAAAAAALAAAAAACAAIAAAIChFEAOw=="
+_REVIEW_AVIF_B64 = (
+    "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAA"
+    "AAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAA"
+    "Hmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAiAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAA"
+    "AQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAAAQAAAAEAAAABBw"
+    "aXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAA"
+    "AAAAAQABBAECgwQAAAAqbWRhdAoKAAAAAZ/5tfMAgDIUEADAAAACgAAAAKmObLaqsca2hUA="
+)
+
+
+@pytest.mark.asyncio
+async def test_review_gif_avif_originals_and_viewable_copies_persist(
+    environment, monkeypatch
+):
+    import base64
+
+    from moonmind.config.settings import DEFAULT_ATTACHMENT_CONTENT_TYPES, settings
+
+    monkeypatch.setattr(
+        settings.workflow,
+        "agent_job_attachment_allowed_content_types",
+        list(DEFAULT_ATTACHMENT_CONTENT_TYPES),
+    )
+    gif = base64.b64decode(_REVIEW_GIF_B64)
+    avif = base64.b64decode(_REVIEW_AVIF_B64)
+    request = _input(
+        kind="images",
+        items=[
+            {"path": "one.gif", "label": "GIF"},
+            {"path": "two.avif", "label": "AVIF"},
+            {"path": "original.psd", "previewPath": "copy.gif", "label": "GIF copy"},
+            {"path": "other.psd", "previewPath": "copy.avif", "label": "AVIF copy"},
+        ],
+    )
+    originals = [gif, avif, b"first layered original", b"second layered original"]
+    reader = AsyncMock(side_effect=[gif, avif, originals[2], gif, originals[3], avif])
+    async with environment() as session:
+        result = await service.submit_review_set(
+            session, _caller(), request, read_workspace=reader
+        )
+    async with environment() as session:
+        artifacts = service.get_temporal_artifact_service(session)
+        access = ArtifactAccessContext.for_execution("wf-a")
+        _, body = await artifacts.read(
+            artifact_id=result["reviewSetRef"], access=access
+        )
+        items = json.loads(body)["items"]
+        assert [item["label"] for item in items] == [
+            "GIF",
+            "AVIF",
+            "GIF copy",
+            "AVIF copy",
+        ]
+        for item, expected, mime in zip(
+            items,
+            originals,
+            [
+                "image/gif",
+                "image/avif",
+                "application/octet-stream",
+                "application/octet-stream",
+            ],
+            strict=True,
+        ):
+            row, raw = await artifacts.read(
+                artifact_id=item["original"]["artifactRef"], access=access
+            )
+            assert raw == expected
+            assert row.content_type == mime
+        for item, expected, mime in [
+            (items[2], gif, "image/gif"),
+            (items[3], avif, "image/avif"),
+        ]:
+            row, raw = await artifacts.read(
+                artifact_id=item["preview"]["artifactRef"], access=access
+            )
+            assert raw == expected
+            assert row.content_type == mime
+
+
+@pytest.mark.parametrize(
+    "name,invalid",
+    [
+        ("wrong.gif", b"not a gif"),
+        ("wrong.avif", b"not avif"),
+        ("wrong.svg", b"<svg/>"),
+        ("wrong.png", b"plain text"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_review_wrong_signature_and_unsupported_images_rejected(
+    environment, name, invalid
+):
+    request = _input(kind="images", items=[{"path": name, "label": "wrong"}])
+    async with environment() as session:
+        with pytest.raises(ReviewSubmissionError, match=f"{name}: unsupported"):
+            await service.submit_review_set(
+                session,
+                _caller(),
+                request,
+                read_workspace=AsyncMock(return_value=invalid),
+            )
+    async with environment() as session:
+        artifacts = service.get_temporal_artifact_service(session)
+        for link_type in ("review.set", "review.item"):
+            assert (
+                await artifacts.list_for_execution(
+                    namespace="moonmind",
+                    workflow_id="wf-a",
+                    run_id="run-a",
+                    access=ArtifactAccessContext.for_execution("wf-a"),
+                    link_type=link_type,
+                )
+                == []
+            )
+
+
+@pytest.mark.asyncio
+async def test_review_image_write_does_not_broaden_inbound_or_generic_authority(
+    environment, monkeypatch
+):
+    import base64
+
+    from moonmind.config.settings import DEFAULT_ATTACHMENT_CONTENT_TYPES, settings
+    from moonmind.workflows.temporal.artifacts import TemporalArtifactValidationError
+
+    monkeypatch.setattr(
+        settings.workflow,
+        "agent_job_attachment_allowed_content_types",
+        list(DEFAULT_ATTACHMENT_CONTENT_TYPES),
+    )
+    gif = base64.b64decode(_REVIEW_GIF_B64)
+    async with environment() as session:
+        artifacts = service.get_temporal_artifact_service(
+            session, transaction_ownership=ArtifactTransactionOwnership.CALLER
+        )
+        for link_type, metadata in [
+            ("input.attachment", {"name": "inbound.gif", "attachmentKind": "input"}),
+            ("output.artifact", {"name": "generic.gif"}),
+        ]:
+            row, _ = await artifacts.create(
+                principal="workflow:wf-a",
+                content_type="image/gif",
+                link=ExecutionRef("moonmind", "wf-a", "run-a", link_type),
+                metadata_json=metadata,
+            )
+            with pytest.raises(
+                TemporalArtifactAuthorizationError, match="scoped review"
+            ):
+                await artifacts.write_review_image_complete(
+                    artifact_id=row.artifact_id,
+                    principal="workflow:wf-a",
+                    payload=gif,
+                    content_type="image/gif",
+                )
+            with pytest.raises(
+                TemporalArtifactValidationError,
+                match="unsupported attachment content type image/gif",
+            ):
+                await artifacts.write_payload_complete(
+                    artifact_id=row.artifact_id,
+                    principal="workflow:wf-a",
+                    payload=gif,
+                    content_type="image/gif",
+                )
+        row, _ = await artifacts.create(
+            principal="workflow:wf-a",
+            content_type="image/avif",
+            link=ExecutionRef("moonmind", "wf-a", "run-a", "review.item"),
+            metadata_json={"name": "claimed.avif"},
+            trusted_review_submission=True,
+        )
+        with pytest.raises(
+            TemporalArtifactValidationError, match="review image type or signature"
+        ):
+            await artifacts.write_review_image_complete(
+                artifact_id=row.artifact_id,
+                principal="workflow:wf-a",
+                payload=gif,
+                content_type="image/avif",
+            )
+        await session.rollback()

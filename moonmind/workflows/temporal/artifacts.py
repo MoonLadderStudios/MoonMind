@@ -5678,6 +5678,7 @@ class TemporalArtifactService:
         payload: bytes,
         content_type: str | None = None,
         _trusted_in_process: bool = False,
+        _trusted_review_image: bool = False,
     ) -> db_models.TemporalArtifact:
         artifact = await self._repository.get_artifact(artifact_id)
         if self._transaction_ownership is ArtifactTransactionOwnership.CALLER:
@@ -5687,6 +5688,24 @@ class TemporalArtifactService:
             )
             artifact = await self._repository.get_artifact_for_update(artifact_id)
         await self._assert_mutation_access(artifact, principal=principal)
+
+        if _trusted_review_image:
+            # Only the scoped submission transaction can write review media.
+            # A caller-supplied MIME or metadata value does not grant this
+            # path to an inbound attachment or general artifact upload.
+            links = await self._repository.list_links(artifact_id)
+            if (
+                not _trusted_in_process
+                or self._transaction_ownership is not ArtifactTransactionOwnership.CALLER
+                or len(links) != 1
+                or links[0].link_type != "review.item"
+                or principal != f"workflow:{links[0].workflow_id}"
+                or self._owner_principal(artifact) != principal
+                or _is_task_input_attachment_metadata(artifact.metadata_json or {})
+            ):
+                raise TemporalArtifactAuthorizationError(
+                    "review image writes require the scoped review submission transaction"
+                )
 
         if artifact.status is db_models.TemporalArtifactStatus.DELETED:
             raise TemporalArtifactStateError("artifact is deleted")
@@ -5744,15 +5763,30 @@ class TemporalArtifactService:
             artifact.status = db_models.TemporalArtifactStatus.FAILED
             await self._finish_mutation()
             raise
-        if _requires_image_payload_validation(
+        if _trusted_review_image or _requires_image_payload_validation(
             content_type=content_type or artifact.content_type,
             metadata=artifact.metadata_json,
         ):
             try:
-                _validate_attachment_payload(
-                    content_type=content_type or artifact.content_type,
-                    payload=payload,
-                )
+                if _trusted_review_image:
+                    from moonmind.workflows.review_sets import viewer_type
+
+                    normalized = _normalized_content_type(content_type or artifact.content_type)
+                    name = (artifact.metadata_json or {}).get("name")
+                    if (
+                        not normalized.startswith("image/")
+                        or not isinstance(name, str)
+                        or viewer_type(name, payload) != normalized
+                        or normalized != _normalized_content_type(artifact.content_type)
+                    ):
+                        raise TemporalArtifactValidationError(
+                            "review image type or signature validation failed"
+                        )
+                else:
+                    _validate_attachment_payload(
+                        content_type=content_type or artifact.content_type,
+                        payload=payload,
+                    )
             except TemporalArtifactValidationError:
                 artifact.status = db_models.TemporalArtifactStatus.FAILED
                 await self._finish_mutation()
@@ -5798,6 +5832,29 @@ class TemporalArtifactService:
             artifact.artifact_id,
         )
         return artifact
+
+    async def write_review_image_complete(
+        self,
+        *,
+        artifact_id: str,
+        principal: str,
+        payload: bytes,
+        content_type: str,
+    ) -> db_models.TemporalArtifact:
+        """Persist one already prepared review image under its distinct scope.
+
+        Inbound attachments and generic artifact writes retain their existing
+        configured allowlist. The reserved review.item link and caller-owned
+        transaction are reverified in write_complete.
+        """
+        return await self.write_complete(
+            artifact_id=artifact_id,
+            principal=principal,
+            payload=payload,
+            content_type=content_type,
+            _trusted_in_process=True,
+            _trusted_review_image=True,
+        )
 
     async def write_payload_complete(
         self,

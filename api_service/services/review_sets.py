@@ -220,7 +220,12 @@ async def submit_review_set(
                 metadata_json={"name": name, **metadata},
                 trusted_review_submission=True,
             )
-            await artifacts.write_payload_complete(
+            write = (
+                artifacts.write_review_image_complete
+                if link_type == REVIEW_ITEM_LINK and content_type.startswith("image/")
+                else artifacts.write_payload_complete
+            )
+            await write(
                 artifact_id=row.artifact_id,
                 principal=principal,
                 payload=body,
