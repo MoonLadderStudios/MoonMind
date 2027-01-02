@@ -2538,6 +2538,60 @@ async def test_evaluate_pull_request_readiness_blocks_changes_requested_review(m
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["native-pr", "native-commit", "human", "other-pr", "hold", "open", "lost-ack"])
+async def test_reconcile_native_merge_closure_is_bound_and_idempotent(monkeypatch, case):
+    monkeypatch.setenv("GITHUB_TOKEN", "github-token-fixture")
+    merge = "b" * 40
+    closer = {"__typename": "PullRequest", "number": 7,
+              "repository": {"nameWithOwner": "o/r"}, "mergeCommit": {"oid": merge}}
+    if case == "native-commit":
+        closer = {"__typename": "Commit", "oid": merge,
+                  "repository": {"nameWithOwner": "o/r"}}
+    elif case == "human":
+        closer = None
+    elif case == "other-pr":
+        closer["number"] = 8
+    labels = [{"name": "status: code-review"}, {"name": "bug"}]
+    if case == "hold":
+        labels.append({"name": "manual-only"})
+    issue = {"number": 42, "repository": {"nameWithOwner": "o/r"},
+             "state": "OPEN" if case == "open" else "CLOSED",
+             "stateReason": "COMPLETED", "viewerCanReopen": True,
+             "labels": {"nodes": labels, "pageInfo": {"hasNextPage": False}},
+             "timelineItems": {"nodes": [{"__typename": "ClosedEvent",
+                                           "id": "close-42", "stateReason": "COMPLETED", "closer": closer}]}}
+    writes = []
+
+    def handle(request):
+        if request.method == "POST":
+            assert request.url.path == "/graphql"
+            return httpx.Response(200, json={"data": {"repository": {"issue": issue}}})
+        assert request.method == "PATCH" and request.url.path == "/repos/o/r/issues/42"
+        import json
+        assert json.loads(request.content) == {"state": "open"}
+        writes.append(request.url.path)
+        issue["state"] = "OPEN"
+        if case == "lost-ack":
+            raise httpx.ReadError("response lost", request=request)
+        return httpx.Response(200, json={"state": "open"})
+
+    client = httpx.AsyncClient
+    with patch("moonmind.workflows.adapters.github_service.httpx.AsyncClient",
+               side_effect=lambda **kw: client(transport=httpx.MockTransport(handle), **kw)):
+        service = GitHubService()
+        result = await service.reopen_issue_closed_by_merge(repo="o/r", issue_number=42,
+                                                            pr_number=7, merge_sha=merge)
+        if case in {"native-pr", "native-commit", "lost-ack", "open"}:
+            assert result["ok"]
+            repeated = await service.reopen_issue_closed_by_merge(repo="o/r", issue_number=42,
+                                                                  pr_number=7, merge_sha=merge)
+            assert repeated["reasonCode"] == "already_open"
+        else:
+            assert not result["ok"]
+    assert len(writes) == (1 if case in {"native-pr", "native-commit", "lost-ack"} else 0)
+
+
+@pytest.mark.asyncio
 async def test_close_issue_success_patches_state_closed(monkeypatch):
     """close_issue PATCHes state=closed and reports closed."""
     monkeypatch.setenv("GITHUB_TOKEN", "github-token-fixture")

@@ -10488,6 +10488,32 @@ async def test_reused_issue_pr_synchronizes_current_unverified_criteria(
     assert "AC-1" not in payload["section"]
 
 
+@pytest.mark.parametrize("unverified", [True, False])
+def test_issue_publication_handoff_preserves_unverified_requirement(
+    mock_run_workflow, monkeypatch, unverified_publication_gate, unverified,
+):
+    workflow = mock_run_workflow
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "patched", _all_patches_except_empty_skillset
+    )
+    if not unverified:
+        row = unverified_publication_gate["validatedRefs"]["acceptance"]["evidence"][1]
+        row.pop("unverified")
+        row["evidenceRefs"] = ["test:ac-2"]
+    unverified_publication_gate["validatedRefs"]["acceptance"]["subject"]["revision"] = "a" * 40
+    workflow._publish_context["moonSpecGate"] = unverified_publication_gate
+    link = "https://github.com/org/repo/pull/7"
+    result = workflow._issue_pr_remaining_requirements(link)
+    if unverified:
+        assert result["prUrl"] == link
+        assert result["remainingRequirements"] == [
+            "AC-2: Needs a GPU render host. Verifiable by: the repository's GPU CI lane"
+        ]
+        assert result["prHead"] == unverified_publication_gate["validatedRefs"]["acceptance"]["subject"]["revision"]
+    else:
+        assert result == {}
+
+
 @pytest.mark.asyncio
 async def test_pr_disclosure_failure_preserves_confirmed_creation(
     mock_run_workflow,

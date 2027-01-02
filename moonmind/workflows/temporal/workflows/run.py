@@ -638,6 +638,7 @@ NATIVE_PR_CREATE_PAYLOAD_PATCH = "native-pr-create-payload-v1"
 RUN_UNVERIFIED_PR_DISCLOSURE_PATCH = "run-unverified-pr-disclosure-v1"
 RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH = "run-unverified-pr-head-binding-v1"
 RUN_UNVERIFIED_PR_COMMENT_PATCH = "run-unverified-pr-comment-disclosure-v1"
+RUN_ISSUE_PR_REMAINING_REQUIREMENTS_PATCH = "run-issue-pr-remaining-requirements-v1"
 NATIVE_PR_BRANCH_DEFAULTS_PATCH = "native-pr-branch-defaults-v1"
 NATIVE_PR_PUSH_STATUS_GATE_PATCH = "native-pr-push-status-gate-v1"
 NATIVE_PR_LEASE_CONFLICT_GATE_PATCH = "native-pr-lease-conflict-gate-v1"
@@ -14156,6 +14157,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         "pull_request_url": native_pr_url,
                         "publishContext": dict(self._publish_context),
                     }
+                    if self._workflow_patch_enabled(
+                        RUN_ISSUE_PR_REMAINING_REQUIREMENTS_PATCH
+                    ):
+                        previous_step_outputs.update(
+                            self._issue_pr_remaining_requirements(native_pr_url)
+                        )
             handoff_block_reason = self._jira_orchestrate_external_handoff_block_reason(
                 node
             )
@@ -19868,6 +19875,46 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             return [RequirementEvidence.model_validate(row) for row in raw_rows]
         except (TypeError, ValueError):
             return None
+
+    def _issue_pr_remaining_requirements(self, pull_request_url: str) -> dict[str, Any]:
+        """Carry the verified PR disclosure into its durable issue handoff.
+
+        Called only after the PR disclosure synchronization returned successfully.
+        Missing or historical unbound reports are not evidence of clearance.
+        """
+        if not (
+            self._workflow_patch_enabled(RUN_UNVERIFIED_PR_DISCLOSURE_PATCH)
+            and self._workflow_patch_enabled(RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH)
+        ):
+            return {}
+        rows = self._moonspec_disclosure_rows()
+        if not rows:
+            return {}
+        gate = self._publish_context["moonSpecGate"]
+        revision = gate["validatedRefs"]["acceptance"]["subject"]["revision"]
+        if not isinstance(revision, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{40}", revision
+        ):
+            return {}
+        requirements = [
+            self._sanitize_operator_summary(
+                f"{row.requirement_id}: {row.unverified.reason} "
+                f"Verifiable by: {row.unverified.verifiable_by}"
+            )
+            for row in rows
+            if row.unverified is not None
+        ]
+        if not requirements:
+            return {}
+        return {
+            "prUrl": pull_request_url,
+            "prHead": revision,
+            "remainingRequirements": requirements,
+            "verificationSummary": (
+                f"{len(requirements)} outstanding criteria; see the verification "
+                f"disclosure on {pull_request_url} for commit {revision}."
+            ),
+        }
 
     def _moonspec_unverified_body_section(self) -> str:
         """List criteria the verifier recorded as outside its reach."""
