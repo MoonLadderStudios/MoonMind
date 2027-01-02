@@ -7163,10 +7163,15 @@ def _disclosure_preview(
 
 
 async def _github_completion_dependency_requirements(
-    service: GitHubService, *, repository: str, issue: Mapping[str, Any],
+    service: GitHubService, *, repository: str, issue_number: int, issue: Mapping[str, Any],
     admitted_workflow_id: str | None = None,
-) -> tuple[str, ...]:
-    """Read current hard and completion-only prerequisites before closure."""
+) -> tuple[tuple[str, ...], bool]:
+    """Return closure gaps and whether only confirmed completion blockers remain."""
+    if (
+        issue.get("number") != issue_number or "body" not in issue
+        or not isinstance(issue["body"], (str, type(None)))
+    ):
+        return ("Current issue prerequisite declarations are unavailable.",), False
     lookup = PrerequisiteLookup()
     try:
         start = await check_prerequisites(
@@ -7175,11 +7180,11 @@ async def _github_completion_dependency_requirements(
             admitted_workflow_id=admitted_workflow_id,
         )
     except ValueError as exc:
-        return (f"Prerequisite evidence unavailable: {redact_comment_body(str(exc))[:300]}",)
+        return (f"Prerequisite evidence unavailable: {redact_comment_body(str(exc))[:300]}",), False
     return tuple(
         f"Prerequisite {entry['repository']}#{entry['number']} must be satisfied before completion."
         for entry in (*start, *lookup.completion_dependencies)
-    )
+    ), not start and bool(lookup.completion_dependencies)
 
 
 async def _validate_post_merge_issue_handoff(
@@ -7275,17 +7280,11 @@ async def _validate_post_merge_issue_handoff(
             repo=repository, issue_number=issue_number,
             admitted_workflow_id=admitted_workflow_id,
         )
-        issue = _mapping(read.get("issue"))
-        if (
-            read.get("ok") is not True or issue.get("number") != issue_number
-            or "body" not in issue or not isinstance(issue["body"], (str, type(None)))
-        ):
-            requirements = ("Current issue prerequisite declarations are unavailable.",)
-        else:
-            requirements = await _github_completion_dependency_requirements(
-                service, repository=repository, issue=issue,
-                admitted_workflow_id=admitted_workflow_id,
-            )
+        requirements, _ = await _github_completion_dependency_requirements(
+            service, repository=repository, issue_number=issue_number,
+            issue=_mapping(read.get("issue")) if read.get("ok") is True else {},
+            admitted_workflow_id=admitted_workflow_id,
+        )
     except Exception:
         requirements = ("Current issue prerequisite declarations are unavailable.",)
     if requirements:
@@ -9313,20 +9312,17 @@ async def _update_github_issue_status(
         )
     issue = _github_issue_payload(issue_data, repository)
     if target == "to_closed" and merged_pull_request is None:
-        if (
-            issue_data.get("number") != issue_number or "body" not in issue_data
-            or not isinstance(issue_data["body"], (str, type(None)))
-        ):
-            requirements = ("Current issue prerequisite declarations are unavailable.",)
-        else:
-            requirements = await _github_completion_dependency_requirements(
-                service, repository=repository, issue=issue_data,
-            )
+        requirements, completion_only = await _github_completion_dependency_requirements(
+            service, repository=repository, issue_number=issue_number, issue=issue_data,
+        )
         if requirements:
             return ToolResult(status="FAILED", outputs={
                 "issueRef": issue_ref, "decision": "blocked",
                 "reasonCode": "completion_prerequisite_pending",
-                "summary": "Declared prerequisites prevent issue completion.",
+                # Search already skips open start prerequisites. A read failure
+                # cannot establish that a prerequisite is still outstanding.
+                "blockedPrerequisite": completion_only,
+                "summary": f"Cannot complete {issue_ref}. {requirements[0]}",
                 "remainingRequirements": list(requirements),
                 "remainingEvidence": "; ".join(requirements),
             })
