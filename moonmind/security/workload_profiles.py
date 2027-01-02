@@ -199,6 +199,7 @@ class ConfigurationException(_Model):
 
 
 class ProfileCache(_Model):
+    compatibility_version: str | None = Field(None, alias="compatibilityVersion", pattern=r"^[A-Za-z0-9._+-]{1,128}$", exclude_if=lambda v: v is None)
     cache_ref: str = Field(alias="cacheRef", min_length=1, max_length=255)
     target: str = Field(pattern=r"^/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$")
 
@@ -620,7 +621,8 @@ def resolve_profile_job(spec, profiles):
         ]
         + sorted(credential_environment, key=lambda item: item["name"]),
         "caches": [
-            {"cacheRef": cache.cache_ref, "target": cache.target, "readOnly": True}
+            {"cacheRef": cache.cache_ref, "target": cache.target, "readOnly": True,
+             **({"compatibilityVersion": cache.compatibility_version} if cache.compatibility_version else {})}
             for cache in profile.caches
         ],
         "network_mode": profile.network_mode,

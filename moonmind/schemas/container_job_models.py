@@ -159,6 +159,7 @@ class ContainerJobFailureClass(StrEnum):
     CREDENTIAL_ISSUANCE_FAILED = "credential_issuance_failed"
     ASSESSMENT_AUTHORITY_DENIED = "assessment_authority_denied"
     RESOURCE_LIMIT_EXCEEDED = "resource_limit_exceeded"
+    CACHE_UNAVAILABLE = "cache_unavailable"
     # Generic accelerator/GPU resource outcomes (#3779). Every value describes a
     # resource-request decision the service made; none names a vendor product,
     # an application, or a framework.
@@ -227,13 +228,38 @@ class CacheMount(ContractModel):
     # the deployment's declared cache target could never match exactly.
     target: str = Field(pattern=r"^/[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$", max_length=512)
     read_only: bool = Field(False, alias="readOnly")
+    compatibility_version: str | None = Field(None, alias="compatibilityVersion", pattern=r"^[A-Za-z0-9._+-]{1,128}$", exclude_if=lambda v: v is None)
+    metrics_output: str | None = Field(None, alias="metricsOutput", max_length=128, exclude_if=lambda v: v is None)
 
     @field_validator("target")
     @classmethod
     def _target_is_normalized(cls, value: str) -> str:
-        if ".." in value.split("/"):
+        if any(part in {".", ".."} for part in value.split("/")):
             raise ValueError("target must be a normalized absolute container path")
         return value
+
+
+class CacheWorkloadCounters(ContractModel):
+    """Optional untrusted workload-reported counters, not daemon measurements."""
+
+    hits: StrictInt = Field(ge=0, le=2**63 - 1)
+    misses: StrictInt = Field(ge=0, le=2**63 - 1)
+    bytes_read: StrictInt | None = Field(None, alias="bytesRead", ge=0, le=2**63 - 1)
+    allocated_bytes: StrictInt | None = Field(None, alias="allocatedBytes", ge=0, le=2**63 - 1)
+
+
+class CacheObservation(ContractModel):
+    """Bounded evidence; backing volume presence is never a workload hit."""
+
+    cache_ref: str = Field(alias="cacheRef", max_length=255)
+    identity: str = Field(pattern=r"^[0-9a-f]{64}$")
+    compatibility_version: str = Field(alias="compatibilityVersion", max_length=128)
+    target: str = Field(max_length=512)
+    read_only: bool = Field(alias="readOnly")
+    presence: Literal["absent", "present", "unknown"]
+    mount_verified: bool = Field(alias="mountVerified")
+    hit: bool | None = None
+    workload_counters: CacheWorkloadCounters | None = Field(None, alias="workloadCounters")
 
 
 class ResourceLimits(ContractModel):
@@ -598,6 +624,12 @@ class ContainerJobSpec(ContractModel):
 
     @model_validator(mode="after")
     def _caches_stay_outside_attachments(self) -> "ContainerJobSpec":
+        for cache in self.caches:
+            if cache.metrics_output is not None and (
+                cache.compatibility_version is None
+                or sum(output.name == cache.metrics_output for output in self.outputs) != 1
+            ):
+                raise ValueError("cache metricsOutput requires one declared output and compatibilityVersion")
         # A mutable cache must never overlay authoritative input or the owned
         # output/scratch locations.
         if self.input_attachments is not None:
@@ -1383,6 +1415,7 @@ class ContainerJobActivityRequest(TemporalContractModel):
     resolved_cache_refs: tuple[str, ...] = Field(
         default_factory=tuple, alias="resolvedCacheRefs", max_length=32
     )
+    cache_observations: tuple[CacheObservation, ...] = Field(default_factory=tuple, alias="cacheObservations", max_length=32, exclude_if=lambda v: not v)
     image_observation: ImageObservation | None = Field(
         None, alias="imageObservation"
     )
@@ -1430,6 +1463,7 @@ class ContainerJobActivityResult(TemporalContractModel):
     assessment_authority_denial: str | None = Field(
         None, alias="assessmentAuthorityDenial", max_length=2048
     )
+    cache_denial: str | None = Field(None, alias="cacheDenial", max_length=2048, exclude_if=lambda v: v is None)
     resolved_resources: ResourceLimits | None = Field(None, alias="resolvedResources")
     resolved_workspace_ref: str | None = Field(
         None, alias="resolvedWorkspaceRef", max_length=1024
@@ -1446,6 +1480,7 @@ class ContainerJobActivityResult(TemporalContractModel):
     resolved_cache_refs: tuple[str, ...] = Field(
         default_factory=tuple, alias="resolvedCacheRefs", max_length=32
     )
+    cache_observations: tuple[CacheObservation, ...] = Field(default_factory=tuple, alias="cacheObservations", max_length=32, exclude_if=lambda v: not v)
     image_observation: ImageObservation | None = Field(
         None, alias="imageObservation"
     )

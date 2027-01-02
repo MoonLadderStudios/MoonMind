@@ -1713,3 +1713,37 @@ async def test_docker_backend_defers_before_any_image_operation(tmp_path, monkey
     result = await backend.acquire_image(request)
     assert result.capacity_wait and "host free bytes=0" in result.capacity_wait
     runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reconciled_cache_denial_keeps_owned_container_for_evidence(monkeypatch):
+    job = MoonMindContainerJobWorkflow()
+    calls = []
+
+    async def typed_activity(name, request):
+        from moonmind.schemas.container_job_models import ContainerJobActivityResult
+        calls.append(name)
+        if name == "container_job.reconcile_container":
+            return ContainerJobActivityResult.model_validate({"containerRef": "saved-owned-container", "cacheDenial": "changed"})
+        if name == "container_job.publish_evidence":
+            assert request.container_ref == "saved-owned-container"
+        return ContainerJobActivityResult.model_validate(_result_for(name))
+
+    monkeypatch.setattr(job, "_activity", typed_activity)
+    result = await job.run(_input().model_dump(mode="json", by_alias=True))
+    assert result["terminal"]["failureClass"] == "cache_unavailable"
+    assert "container_job.start_container" not in calls
+    assert calls.index("container_job.stop_container") < calls.index("container_job.publish_evidence") < calls.index("container_job.remove_container")
+
+
+@pytest.mark.asyncio
+async def test_backend_reconcile_returns_owned_ref_on_cache_denial(tmp_path, monkeypatch):
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, command_runner=AsyncMock(return_value=(0, b"true", b"")))
+    request = ContainerJobActivityRequest(jobId=JOB_ID, ownershipToken="owned", request=_input().request)
+    from moonmind.schemas.container_job_models import CacheMount
+    request.request.spec.caches = [CacheMount(cacheRef="cache", target="/cache", compatibilityVersion="v1")]
+    monkeypatch.setattr(backend, "_reject_ownership_collision", AsyncMock(return_value="owned"))
+    monkeypatch.setattr(backend, "_recover_versioned_cache_mounts", AsyncMock(side_effect=ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE, "changed")))
+    result = await backend.reconcile_container(request)
+    assert result.container_ref == backend._name(request)
+    assert result.cache_denial == "changed"

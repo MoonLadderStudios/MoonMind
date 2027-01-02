@@ -8256,3 +8256,32 @@ async def test_pat_selected_session_keeps_its_direct_token(
     assert session_environment["BASH_ENV"] == str(
         Path(request.session_workspace_path) / ".moonmind" / "bash_env.sh"
     )
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", ["none", "daemon", "store"])
+async def test_versioned_cache_idle_sweep_requires_same_job_authority(tmp_path, monkeypatch, mismatch):
+    from moonmind.workflows.temporal.runtime.docker_storage_maintenance import DockerStorageMaintenanceConfig
+
+    monkeypatch.setenv("MOONMIND_AGENT_RUNTIME_STORE", str(tmp_path))
+    monkeypatch.setenv("SYSTEM_DOCKER_HOST", "tcp://job-daemon:2375")
+    monkeypatch.setenv("MOONMIND_DEPLOYMENT_PROJECT_NAME", "test-cache")
+    commands = []
+
+    async def runner(command, **kwargs):
+        commands.append(command)
+        return 0, "", ""
+
+    other = tmp_path / "other"
+    other.mkdir()
+    controller = DockerCodexManagedSessionController(
+        workspace_volume_name="test", codex_volume_name="test",
+        workspace_root=str(tmp_path),
+        docker_host="tcp://other:2375" if mismatch == "daemon" else "tcp://job-daemon:2375",
+        command_runner=runner,
+    )
+    result = await controller.reclaim_docker_storage_pressure(config=DockerStorageMaintenanceConfig(
+        data_path=other if mismatch == "store" else tmp_path,
+        deployment="test-cache", versioned_cache_idle_hours=1,
+    ))
+    assert any(c[:3] == ("docker", "volume", "ls") for c in commands) is (mismatch == "none")
+    assert any("job backend or trusted store differs" in error for error in result.errors) is (mismatch != "none")

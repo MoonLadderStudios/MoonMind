@@ -2823,3 +2823,248 @@ async def test_login_cache_aliases_share_only_the_same_owners_volume(tmp_path, m
     assert not alice_writer.endswith(",readonly")
     assert alice_reader.endswith(",readonly") and bob_reader.endswith(",readonly")
     assert len(volumes) == 2
+
+@pytest.mark.asyncio
+async def test_versioned_cache_mount_attests_actual_daemon_attachment(tmp_path):
+    (tmp_path / "art_workspace").mkdir()
+    commands, volumes = [], {}
+    mount_rw = True
+    legacy_runner = _recording_runner(commands)
+    settings = resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY: json.dumps([
+        {"cacheRef": PRIMARY_CACHE_REF, "volumeName": PRIMARY_CACHE_VOLUME,
+         "target": PRIMARY_CACHE_TARGET, "compatibilityVersion": "tool-v1"},
+    ])})
+    async def runner(args):
+        if args[:2] == ("volume", "create"):
+            volumes.setdefault(args[-1], dict(args[i+1].split("=", 1) for i, v in enumerate(args) if v == "--label"))
+            return 0, b"", b""
+        if args[:2] == ("volume", "inspect"):
+            if args[-1] not in volumes:
+                return 1, b"", b"no such volume"
+            return 0, json.dumps({"Name": args[-1], "Driver":"local", "Options":None, "Labels":volumes[args[-1]]}).encode(), b""
+        if args[:3] == ("inspect", "--format", "{{json .Mounts}}"):
+            return 0, json.dumps([{"Type": "volume", "Name": next(iter(volumes)),
+                                 "Destination": PRIMARY_CACHE_TARGET, "RW": mount_rw}]).encode(), b""
+        return await legacy_runner(args)
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, settings=settings, command_runner=runner)
+    spec = dict(caches=[{"cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET,
+                        "compatibilityVersion": "tool-v1"}])
+    first = await backend.create_container(_request(tmp_path, **spec))
+    second = await backend.create_container(_request(tmp_path, **spec))
+    assert len(volumes) == 1
+    a, b = first.cache_observations[0], second.cache_observations[0]
+    assert a.identity == b.identity
+    assert a.presence == "absent" and b.presence == "present"
+    assert a.mount_verified and b.mount_verified
+    assert a.hit is None and b.hit is None
+    with pytest.raises(RuntimeError, match="compatibility"):
+        await backend.create_container(_request(tmp_path, caches=[{
+            "cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET,
+            "compatibilityVersion": "tool-v2"}]))
+
+    mount_rw = False
+    with pytest.raises(RuntimeError, match="mount could not be verified"):
+        await backend.create_container(_request(tmp_path, **spec))
+    assert any(c[:2] == ("rm", "--force") for c in commands)
+    mount_rw = True
+    volumes[next(iter(volumes))]["moonmind.cache_identity"] = "foreign"
+    with pytest.raises(RuntimeError, match="identity could not be verified"):
+        await backend.create_container(_request(tmp_path, **spec))
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body,valid", [
+    (b'{"hits":1,"misses":0,"allocatedBytes":4096}', True),
+    (b'{"hits":true,"misses":0}', False),
+    (b'{"hits":1,"misses":0,"secret":"value"}', False),
+    (b'{"hits":1,"misses":0}' + b" " * 4096, False),
+])
+async def test_cache_metrics_are_bounded_workload_claims_in_receipt(tmp_path, body, valid):
+    from moonmind.schemas.container_job_models import CacheObservation
+
+    workspace = tmp_path / "art_workspace"
+    workspace.mkdir()
+    (workspace / "metrics.json").write_bytes(body)
+    captured = {}
+
+    async def publish(request, name, payload):
+        captured[name] = payload
+        return "art:cache"
+
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path, command_runner=_recording_runner([]),
+        evidence_publisher=publish,
+    )
+    request = _request(tmp_path, caches=[{
+        "cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET,
+        "compatibilityVersion": "tool-v1", "metricsOutput": "metrics",
+    }], outputs=[{"name":"metrics", "relativePath":"metrics.json"}])
+    request.container_ref = "owned-workload"
+    request.cache_observations = (CacheObservation(
+        cacheRef=PRIMARY_CACHE_REF, target=PRIMARY_CACHE_TARGET,
+        identity="a"*64, compatibilityVersion="tool-v1",
+        readOnly=False, presence="present", mountVerified=True,
+    ),)
+    await backend.publish_evidence(request)
+    observed = json.loads(captured[f"{JOB_ID}-diagnostics.json"])["cacheObservations"][0]
+    assert observed["hit"] is None
+    assert observed["mountVerified"] is True
+    if valid:
+        assert observed["workloadCounters"]["hits"] == 1
+        assert observed["workloadCounters"]["allocatedBytes"] == 4096
+    else:
+        assert observed["workloadCounters"] is None
+
+@pytest.mark.asyncio
+async def test_versioned_cache_concurrent_jobs_share_volume_not_workspace(tmp_path):
+    import asyncio
+    import hashlib
+
+    paths = [tmp_path / f"workspace-{i}" for i in range(2)]
+    for path in paths:
+        path.mkdir()
+    volumes = {}
+    attachments = {}
+    receipts = {}
+    state = {}
+    settings = resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY: json.dumps([
+        {"cacheRef": PRIMARY_CACHE_REF, "volumeName": PRIMARY_CACHE_VOLUME,
+         "target": PRIMARY_CACHE_TARGET, "compatibilityVersion": "tool-v1"},
+    ])})
+
+    async def daemon(args):
+        if args[:2] == ("volume", "inspect"):
+            if args[-1] not in volumes:
+                return 1, b"", b"no such volume"
+            return 0, json.dumps(volumes[args[-1]]).encode(), b""
+        if args[:2] == ("volume", "create"):
+            await asyncio.sleep(0.01)
+            name = args[-1]
+            labels = dict(args[i+1].split("=", 1) for i,v in enumerate(args) if v == "--label")
+            volumes.setdefault(name, {"Name":name,"Driver":"local","Options":{},
+                                      "Labels":labels,"CreatedAt":"2027-01-01"})
+            return 0, b"", b""
+        if args[0] == "create":
+            name = args[args.index("--name")+1]
+            volume = next(a.split(",")[1][4:] for a in args if a.startswith("type=volume,src=moonmind-versioned"))
+            attachments[name] = volume
+            return 0, b"", b""
+        if args[:3] == ("inspect", "--format", "{{json .Mounts}}"):
+            return 0, json.dumps([{"Type":"volume","Name":attachments[args[-1]],
+                                   "Destination":PRIMARY_CACHE_TARGET,"RW":True}]).encode(), b""
+        return await _recording_runner([])(args)
+
+    async def publish(request, name, payload):
+        receipts[(request.job_id, name)] = payload
+        return "art:cache"
+
+    # Two independent backend instances use the same trusted lifecycle store.
+    backends = [DockerContainerJobBackend(workspace_root=tmp_path, settings=settings,
+        command_runner=daemon, evidence_publisher=publish) for _ in paths]
+    requests = []
+    for i,path in enumerate(paths):
+        request = _request(tmp_path, caches=[{
+            "cacheRef":PRIMARY_CACHE_REF,"target":PRIMARY_CACHE_TARGET,
+            "compatibilityVersion":"tool-v1","metricsOutput":"metrics"}],
+            outputs=[{"name":"metrics","relativePath":"metrics.json"}])
+        request.job_id = f"container-job:{i+1:032x}"
+        request.ownership_token = request.job_id + ":v1"
+        request.resolved_workspace_ref = str(path)
+        requests.append(request)
+    results = await asyncio.gather(*(b.create_container(r) for b,r in zip(backends,requests)))
+    assert len(volumes) == 1
+    assert len(attachments) == 2
+    assert results[0].cache_observations[0].identity == results[1].cache_observations[0].identity
+    assert {r.cache_observations[0].presence for r in results} == {"absent","present"}
+    # Portable deterministic content-key fixture; the fake daemon represents
+    # the backing mount. This checks the evidence path, not actual Docker I/O.
+    for backend,request,result,path in zip(backends,requests,results,paths):
+        request.container_ref = result.container_ref
+        request.cache_observations = result.cache_observations
+        cache = state.setdefault(attachments[result.container_ref], {})
+        key = hashlib.sha256(b"generic-build-input").hexdigest()
+        hit = key in cache
+        if not hit:
+            cache[key] = hashlib.pbkdf2_hmac("sha256", b"generic-build-input", b"fixture", 5000)
+        (path / "metrics.json").write_text(json.dumps({"hits":int(hit),"misses":int(not hit),
+                                                       "allocatedBytes":len(cache[key])}))
+        await backend.publish_evidence(request)
+    observations = [json.loads(receipts[(r.job_id,f"{r.job_id}-diagnostics.json")])[
+                    "cacheObservations"][0] for r in requests]
+    assert [o["workloadCounters"]["hits"] for o in observations] == [0,1]
+    assert [o["workloadCounters"]["misses"] for o in observations] == [1,0]
+    assert all(o["hit"] is None for o in observations)
+    assert len(state) == 1
+
+
+@pytest.mark.asyncio
+async def test_nonroot_cache_initialization_uses_only_trusted_helper(tmp_path):
+    commands = []
+    volumes = {}
+    helper = "sha256:" + "a" * 64
+    settings = resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY: json.dumps([{
+        "cacheRef": PRIMARY_CACHE_REF, "volumeName": PRIMARY_CACHE_VOLUME, "target": PRIMARY_CACHE_TARGET,
+        "compatibilityVersion": "v1", "ownerUid": 10001, "ownerGid": 10001, "initImage": helper,
+    }])})
+    async def runner(args):
+        commands.append(args)
+        if args[:2] == ("volume", "create"):
+            volumes.setdefault(args[-1], dict(args[i+1].split("=",1) for i,v in enumerate(args) if v == "--label"))
+        if args[:2] == ("volume", "inspect"):
+            if args[-1] not in volumes:
+                return 1, b"", b"no such volume"
+            return 0, json.dumps({"Name": args[-1], "Driver": "local", "Labels": volumes[args[-1]]}).encode(), b""
+        return 0, b"", b""
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, settings=settings, command_runner=runner)
+    req = _request(tmp_path, caches=[{"cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET, "compatibilityVersion": "v1"}])
+    cache = settings.cache_source(PRIMARY_CACHE_REF)
+    name, _ = await backend._versioned_cache_volume(cache, req, provision=True)
+    run = [cmd for cmd in commands if cmd[0] == "run"]
+    assert len(run) == 1
+    assert run[0][-3:] == (helper, "10001:10001", "/cache-init")
+    assert "--network=none" in run[0] and "--read-only" in run[0] and "--cap-drop=ALL" in run[0]
+    assert "--cap-add=CHOWN" in run[0] and "--pull=never" in run[0] and "--entrypoint=/bin/chown" in run[0]
+    assert run[0].count("--mount") == 1
+    assert f"type=volume,src={name},dst=/cache-init,volume-nocopy" in run[0]
+    from dataclasses import replace
+    assert (await backend._versioned_cache_identity(replace(cache, owner_uid=10002), req))[0] != name
+
+
+@pytest.mark.asyncio
+async def test_cache_reconcile_missing_declaration_is_typed_denial(tmp_path):
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, command_runner=AsyncMock(return_value=(0,b"true",b"")), settings=resolve_container_backend_settings({}))
+    req = _request(tmp_path, caches=[{"cacheRef":"no-longer-configured","target":"/cache","compatibilityVersion":"v1"}])
+    from moonmind.schemas.container_job_models import ContainerJobFailureClass
+    from moonmind.workflows.temporal.container_job_backend import ContainerJobBackendError
+    with pytest.raises(ContainerJobBackendError) as failure:
+        await backend._recover_versioned_cache_mounts(req, "owned")
+    assert failure.value.failure_class == ContainerJobFailureClass.CACHE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("overrides", [
+    {"ownerUid": 10001}, {"ownerUid": True, "initImage":"sha256:"+"a"*64},
+    {"ownerUid": -1, "initImage":"sha256:"+"a"*64},
+    {"ownerUid": 10001, "initImage":"alpine:latest"},
+])
+def test_nonroot_cache_configuration_fails_closed(overrides):
+    with pytest.raises(RuntimeError, match="cache ownership"):
+        resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY:json.dumps([{
+            "cacheRef":"cache","volumeName":"scope","target":"/cache","compatibilityVersion":"v1", **overrides,
+        }])})
+
+
+@pytest.mark.asyncio
+async def test_nonroot_versioned_workload_requires_declared_initializer(tmp_path):
+    settings = resolve_container_backend_settings({CACHE_SOURCES_ENV_KEY: json.dumps([{
+        "cacheRef": PRIMARY_CACHE_REF, "volumeName": PRIMARY_CACHE_VOLUME, "target": PRIMARY_CACHE_TARGET,
+        "compatibilityVersion": "v1",
+    }])})
+    commands = []
+    record = _recording_runner(commands)
+    async def runner(args):
+        if args[:4] == ("image", "inspect", "--format", "{{.Config.User}}"):
+            return 0, b"10001:10001", b""
+        return await record(args)
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, settings=settings, command_runner=runner)
+    with pytest.raises(ContainerJobBackendError, match="requires declared ownerUid"):
+        await backend.create_container(_request(tmp_path, caches=[{"cacheRef": PRIMARY_CACHE_REF, "target": PRIMARY_CACHE_TARGET, "compatibilityVersion": "v1"}]))
+    assert not any(command[0] in {"create", "start", "run"} for command in commands)

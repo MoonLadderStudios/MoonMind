@@ -234,6 +234,8 @@ class MoonMindContainerJobWorkflow:
                     "container_job.reconcile_container", request
                 )
                 request.container_ref = reconciled.container_ref
+                if reconciled.cache_denial:
+                    raise ContainerJobBackendError(ContainerJobFailureClass.CACHE_UNAVAILABLE, reconciled.cache_denial)
                 if reconciled.assessment_authority_denial:
                     raise ContainerJobBackendError(
                         ContainerJobFailureClass.ASSESSMENT_AUTHORITY_DENIED,
@@ -249,6 +251,7 @@ class MoonMindContainerJobWorkflow:
                     request.container_ref = created.container_ref
                     request.egress_attestation_ref = created.diagnostics_ref
                     request.resolved_cache_refs = created.resolved_cache_refs
+                    request.cache_observations = created.cache_observations
                     request.gpu_observation = created.gpu_observation
                     request.resolved_resources = created.resolved_resources
                 else:
@@ -256,6 +259,7 @@ class MoonMindContainerJobWorkflow:
                     # launch attestation ref so terminal evidence still correlates
                     # the running workload with its enforced egress policy.
                     request.egress_attestation_ref = reconciled.diagnostics_ref
+                    request.cache_observations = reconciled.cache_observations
                 if not reconciled.running:
                     await self._project(request, ContainerJobState.STARTING)
                     started = await self._activity(
@@ -410,20 +414,20 @@ class MoonMindContainerJobWorkflow:
         ):
             await self._project(request, ContainerJobState.WORKSPACE_NOT_VISIBLE)
 
-        preserve_unstopped_assessment = False
+        preserve_unstopped_denial = False
         if request.container_ref and (
             terminal_state in {ContainerJobState.CANCELED, ContainerJobState.TIMED_OUT}
-            or failure_class == ContainerJobFailureClass.ASSESSMENT_AUTHORITY_DENIED
+            or failure_class in {ContainerJobFailureClass.ASSESSMENT_AUTHORITY_DENIED, ContainerJobFailureClass.CACHE_UNAVAILABLE}
         ):
             await self._project(request, ContainerJobState.CANCELING)
             stopped = await self._best_effort("container_job.stop_container", request)
-            preserve_unstopped_assessment = (
+            preserve_unstopped_denial = (
                 stopped is None
-                and failure_class == ContainerJobFailureClass.ASSESSMENT_AUTHORITY_DENIED
+                and failure_class in {ContainerJobFailureClass.ASSESSMENT_AUTHORITY_DENIED, ContainerJobFailureClass.CACHE_UNAVAILABLE}
             )
-            if preserve_unstopped_assessment:
+            if preserve_unstopped_denial:
                 message = (
-                    f"{message or 'Assessment authority ended'}. Workload shutdown "
+                    f"{message or 'Workload authority ended'}. Workload shutdown "
                     "is unconfirmed; owned work is retained for recovery."
                 )[:2048]
                 request.message = message
@@ -455,7 +459,7 @@ class MoonMindContainerJobWorkflow:
         # workload and its input/output storage for recovery. Never erase the
         # only recoverable copy while claiming a successful cancellation.
         removed = cleaned = None
-        if not preserve_unstopped_assessment:
+        if not preserve_unstopped_denial:
             removed = await self._best_effort("container_job.remove_container", request)
             cleaned = await self._best_effort("container_job.cleanup", request)
         cleanup = AuxiliaryOutcome(

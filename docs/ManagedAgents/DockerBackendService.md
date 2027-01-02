@@ -218,7 +218,8 @@ dockerBackendService:
       pullPolicy: if-missing
 
   # Cache sources come from MOONMIND_CONTAINER_BACKEND_CACHE_SOURCES, a JSON
-  # array of {"cacheRef", "volumeName", "target", "readOnly"} objects.
+  # array of {"cacheRef", "volumeName", "target", "readOnly",
+  #           "compatibilityVersion"} objects.
   cacheSources:
     <deployment-declared>:
       from: MOONMIND_CONTAINER_BACKEND_CACHE_SOURCES
@@ -241,6 +242,38 @@ Behavior:
   unknown key. Unknown keys are rejected because omitted keys default to
   permissive values, so a misspelled `readOnly` or `pullPolicy` would otherwise
   silently weaken the requested policy.
+- Versioned caches opt in with a deployment-declared `compatibilityVersion`
+  (for example, a toolchain or output-format version). The job's cache ref,
+  target, mode and version must match. The volume name is the operator-approved
+  shared trust scope; the selected daemon and version determine the persistent
+  backing identity within the deployment, additionally partitioned by human owner in login mode.
+  Use separate scopes for mutually untrusted projects. Existing unversioned
+  declarations retain their volume names. Versioned mounts disable image
+  copy-in and the daemon attachment is checked before execution. Non-root tools
+  can declare numeric `ownerUid` and `ownerGid` and an immutable, locally present,
+  deployment-trusted `initImage` (image ID or digest with `/bin/chown`). Only the
+  volume root is chowned by the separate, network-disabled, read-only helper;
+  no workspace or workload image is mounted or executed by the helper. Both
+  cache readers and writers sharing a scope must use the same IDs. The IDs
+  partition the cache identity. Profiles inherit the declared compatibility
+  version and remain read-only.
+- The ordinary job diagnostics include verified mount identity and prior
+  volume presence, not a claim of a cache hit. A job may set `metricsOutput`
+  on a versioned cache to the name of a declared JSON output containing
+  nonnegative integer `hits`, `misses` and optional `bytesRead` and
+  `allocatedBytes`; these are workload-reported counters, not trusted storage
+  measurements. Missing or malformed metrics remain unknown. Required cache
+  failures stop the launch rather than silently falling back.
+- Opt-in idle expiry for versioned caches uses
+  `MOONMIND_DOCKER_STORAGE_VERSIONED_CACHE_IDLE_HOURS` (zero disables expiry).
+  The storage janitor records the first confirmed unreferenced observation;
+  admission resets that interval and shares the janitor's lock until Docker
+  attaches the volume. Expiry removes only verified deployment-owned local
+  caches with non-forced Docker removal. A persistent bounded scan cursor rotates
+  across the inventory to avoid starving later names. Retained artifacts/workspaces and
+  unversioned volumes are untouched. Docker local volumes do not supply a
+  portable hard size quota: maintain disk headroom and use workload-reported
+  allocation to size caches rather than treating those claims as enforcement.
 - A cache `target` is validated by the same rules as a caller's
   `CacheMount.target` (one normalized absolute path, no empty or `..`
   segments). Sources are matched by exact target, so a target only the

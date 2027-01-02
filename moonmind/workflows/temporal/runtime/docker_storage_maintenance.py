@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ class DockerStorageMaintenanceConfig:
     critical_watermark_percent: int = DEFAULT_CRITICAL_WATERMARK_PERCENT
     image_min_age_hours: int = 24
     build_cache_min_age_hours: int = 24
+    versioned_cache_idle_hours: int = 0
     # Compose project that owns this pass's image holds. Deployments sharing a
     # daemon keep their own holds, so neither releases the other's.
     deployment: str = "moonmind"
@@ -87,6 +89,7 @@ class DockerStorageMaintenanceConfig:
                 "MOONMIND_DOCKER_STORAGE_BUILD_CACHE_MIN_AGE_HOURS",
                 24,
             ),
+            versioned_cache_idle_hours=_required_int(source, "MOONMIND_DOCKER_STORAGE_VERSIONED_CACHE_IDLE_HOURS", 0),
             deployment=(
                 str(source.get("MOONMIND_DEPLOYMENT_PROJECT_NAME") or "").strip()
                 or "moonmind"
@@ -109,6 +112,8 @@ class DockerStorageMaintenanceConfig:
             raise ValueError("Workspace minimum available bytes must not be negative")
         if self.image_min_age_hours < 1:
             raise ValueError("Docker storage image minimum age must be positive")
+        if self.versioned_cache_idle_hours < 0:
+            raise ValueError("Versioned cache idle retention must be nonnegative")
         if self.build_cache_min_age_hours < 1:
             raise ValueError("Docker storage build-cache minimum age must be positive")
 
@@ -127,6 +132,7 @@ class DockerStorageMaintenanceResult:
     commands_attempted: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     retained_images: tuple[str, ...] = ()
+    versioned_caches_removed: int = 0
     storage_pressure_before: StoragePressureObservation | None = None
     storage_pressure_after: StoragePressureObservation | None = None
 
@@ -144,6 +150,7 @@ class DockerStorageMaintenanceResult:
             "commandsAttempted": list(self.commands_attempted),
             "errors": list(self.errors),
             "retainedImages": list(self.retained_images),
+            "versionedCachesRemoved": self.versioned_caches_removed,
             "storagePressureBefore": self.storage_pressure_before.to_dict() if self.storage_pressure_before else None,
             "storagePressureAfter": self.storage_pressure_after.to_dict() if self.storage_pressure_after else None,
         }
@@ -350,6 +357,10 @@ async def reclaim_docker_storage_under_pressure(
         ),
     )
 
+    versioned_caches_removed = 0
+    if config.versioned_cache_idle_hours:
+        versioned_caches_removed = await _reclaim_idle_versioned_caches(config, run, docker_binary, errors)
+
     # Buildx's docker-container driver owns a separate cache that the daemon's
     # builder prune cannot reach. Discover it from Docker, since the runtime
     # worker does not share the operator's ~/.docker/buildx configuration.
@@ -440,6 +451,7 @@ async def reclaim_docker_storage_under_pressure(
         commands_attempted=tuple(commands_attempted),
         errors=tuple(errors),
         retained_images=held_images,
+        versioned_caches_removed=versioned_caches_removed,
         storage_pressure_before=before_pressure, storage_pressure_after=after_pressure,
     )
 
@@ -567,6 +579,104 @@ def _is_buildx_builder(value: object) -> bool:
     )
 
 
+async def _reclaim_idle_versioned_caches(config, run, docker, errors):
+    """Only remove known regenerable versioned caches after observed idle.
+
+    The same deployment store lock fences provisioning until docker create
+    attaches a volume. Docker itself refuses non-forced removal of referenced
+    volumes, including stopped containers. An unreadable observation preserves
+    the volume; no host filesystem paths or arbitrary volume removals are used.
+    """
+    from moonmind.workflows.temporal.container_job_backend import FilesystemCapacityAdmissionLock
+
+    root = config.data_path.resolve() / ".versioned-cache-idle"
+    lock = FilesystemCapacityAdmissionLock(root)
+    try:
+        lease = await lock.acquire("admission", wait_seconds=1, poll_seconds=0.1)
+    except (OSError, TimeoutError):
+        errors.append("versioned cache idle sweep skipped: admission lock unavailable")
+        return 0
+    removed = 0
+    try:
+        code, names, _ = await run("versioned cache discovery", (
+            docker, "volume", "ls", "--filter", "label=moonmind.kind=container-job-cache",
+            "--filter", f"label=moonmind.deployment={config.deployment}",
+            "--filter", "label=moonmind.cache_identity", "--format", "{{.Name}}",
+        ))
+        if code:
+            return 0
+        now = time.time()
+        # Rotate across the lexical inventory, including across controller restarts.
+        # Invalid names never consume a slot. A corrupt cursor restarts safely.
+        candidates = sorted({name for name in names.splitlines()
+                             if re.fullmatch(r"moonmind-versioned-cache-[0-9a-f]{48}", name)})
+        cursor_file = root / "sweep-cursor"
+        try:
+            cursor = cursor_file.read_text().strip()
+        except OSError:
+            cursor = ""
+        ordered = [n for n in candidates if n > cursor] + [n for n in candidates if n <= cursor]
+        for name in ordered[:512]:
+            if removed >= 32:
+                break
+            # Advance only over inspected candidates, including busy ones, so
+            # a 32-removal budget does not starve unvisited names.
+            cursor_file.write_text(name)
+            marker = root / f"{name}.json"
+            code, payload, _ = await run("versioned cache identity check", (
+                docker, "volume", "inspect", "--format", "{{json .}}", name,
+            ))
+            if code:
+                marker.unlink(missing_ok=True)
+                continue
+            try:
+                item = json.loads(payload)
+                labels = item["Labels"]
+                identity = labels["moonmind.cache_identity"]
+                if (
+                    item["Name"] != name or item["Driver"] != "local"
+                    or item.get("Options") not in (None, {})
+                    or labels.get("moonmind.kind") != "container-job-cache"
+                    or labels.get("moonmind.deployment") != config.deployment
+                    or not re.fullmatch(r"[0-9a-f]{64}", identity)
+                    or name != f"moonmind-versioned-cache-{identity[:48]}"
+                    or not isinstance(item.get("CreatedAt"), str)
+                ):
+                    continue
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            code, refs, _ = await run("versioned cache reference check", (
+                docker, "ps", "--all", "--filter", f"volume={name}", "--format", "{{.ID}}",
+            ))
+            if code or refs.strip():
+                marker.unlink(missing_ok=True)
+                continue
+            # Missing/corrupt, replaced or backwards-clock markers start a
+            # fresh idle interval. No claim that creation time is last use.
+            try:
+                prior = json.loads(marker.read_text())
+                since = float(prior["idleSince"])
+                usable = prior["createdAt"] == item["CreatedAt"] and 0 < since <= now
+            except (OSError, ValueError, TypeError, KeyError):
+                usable = False
+            if not usable:
+                marker.write_text(json.dumps({"idleSince": now, "createdAt": item["CreatedAt"]}))
+                continue
+            if now - since < config.versioned_cache_idle_hours * 3600:
+                continue
+            code, _, _ = await run("expired unreferenced versioned cache removal", (
+                docker, "volume", "rm", name,
+            ))
+            if not code:
+                marker.unlink(missing_ok=True)
+                removed += 1
+    except OSError:
+        errors.append("versioned cache idle sweep could not access its trusted metadata")
+    finally:
+        await lock.release(lease)
+    return removed
+
+
 def _result(
     *,
     config: DockerStorageMaintenanceConfig,
@@ -577,6 +687,7 @@ def _result(
     commands_attempted: tuple[str, ...] = (),
     errors: tuple[str, ...] = (),
     retained_images: tuple[str, ...] = (),
+    versioned_caches_removed: int = 0,
     storage_pressure_before: StoragePressureObservation | None = None,
     storage_pressure_after: StoragePressureObservation | None = None,
 ) -> DockerStorageMaintenanceResult:
@@ -593,6 +704,7 @@ def _result(
         commands_attempted=commands_attempted,
         errors=errors,
         retained_images=retained_images,
+        versioned_caches_removed=versioned_caches_removed,
         storage_pressure_before=storage_pressure_before, storage_pressure_after=storage_pressure_after,
     )
 

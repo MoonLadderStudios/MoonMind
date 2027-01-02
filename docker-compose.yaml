@@ -692,6 +692,7 @@ services:
       - MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES=${MOONMIND_MANAGED_RUNTIME_PRESSURE_FREE_FLOOR_BYTES:-10737418240}
       - MOONMIND_DOCKER_STORAGE_IMAGE_MIN_AGE_HOURS=${MOONMIND_DOCKER_STORAGE_IMAGE_MIN_AGE_HOURS:-24}
       - MOONMIND_DOCKER_STORAGE_BUILD_CACHE_MIN_AGE_HOURS=${MOONMIND_DOCKER_STORAGE_BUILD_CACHE_MIN_AGE_HOURS:-24}
+      - MOONMIND_DOCKER_STORAGE_VERSIONED_CACHE_IDLE_HOURS=${MOONMIND_DOCKER_STORAGE_VERSIONED_CACHE_IDLE_HOURS:-0}
       # Deployment-declared container-job image and cache sources. MoonMind
       # itself carries no project image, volume, or in-container path: a caller
       # selects one of these by its opaque ref and an unknown ref fails closed.

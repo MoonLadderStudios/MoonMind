@@ -16,7 +16,7 @@ import stat
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -4017,6 +4017,25 @@ class DockerCodexManagedSessionController:
         )
 
         resolved_config = config or DockerStorageMaintenanceConfig.from_env()
+        cache_sweep_blocker = None
+        if resolved_config.versioned_cache_idle_hours:
+            # General storage maintenance historically uses the session
+            # controller's endpoint. Versioned job caches additionally need
+            # proof that admission and maintenance share the selected backend
+            # and trusted runtime store. A manual non-Compose override can
+            # otherwise point these two authorities at different daemons.
+            from moonmind.config.container_backend_settings import resolve_container_backend_settings
+
+            backend_settings = resolve_container_backend_settings()
+            job_store = Path(os.environ.get("MOONMIND_AGENT_RUNTIME_STORE") or "/work/agent_jobs").resolve()
+            if (
+                backend_settings.endpoint != self._docker_host
+                or resolved_config.data_path.resolve() != job_store
+                or Path(self._workspace_root).resolve() != job_store
+                or resolved_config.deployment != backend_settings.deployment
+            ):
+                cache_sweep_blocker = "versioned cache idle sweep skipped: job backend or trusted store differs"
+                resolved_config = replace(resolved_config, versioned_cache_idle_hours=0)
 
         async def _run(command: Sequence[str]) -> tuple[int, str, str]:
             return await self._command_runner(
@@ -4024,12 +4043,15 @@ class DockerCodexManagedSessionController:
                 env=self._docker_env(),
             )
 
-        return await reclaim_docker_storage_under_pressure(
+        result = await reclaim_docker_storage_under_pressure(
             config=resolved_config,
             command_runner=_run,
             docker_binary=self._docker_binary,
             retained_images=retained_images,
         )
+        if cache_sweep_blocker:
+            result = replace(result, errors=(*result.errors, cache_sweep_blocker))
+        return result
 
     def _active_sidecar_volume_names(self, active_session_ids: set[str]) -> set[str]:
         names: set[str] = set()

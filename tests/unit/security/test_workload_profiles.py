@@ -590,3 +590,21 @@ def test_policy_scope_is_absent_valid_or_fails_closed():
     for invalid in (None, {}, {**SCOPE, "profileRefs": []}, {**SCOPE, "extra": 1}):
         with pytest.raises(ContainerJobCapabilityError):
             assessment_scope_from_policy({"assessmentScope": invalid})
+
+
+def test_profile_cache_adopts_deployment_version_and_rejects_override():
+    profile = dict(PROFILE)
+    env = {
+        IMAGE_SOURCES_ENV_KEY: json.dumps([{"sourceRef": "repository-security", "image": "ghcr.io/x/scan:1"}]),
+        CACHE_SOURCES_ENV_KEY: json.dumps([{"cacheRef": "scanner-rules", "volumeName": "scanner_rules", "target": "/opt/rules", "readOnly": True, "compatibilityVersion": "v2"}]),
+        WORKLOAD_PROFILES_ENV_KEY: json.dumps([profile]),
+    }
+    profiles = resolve_container_backend_settings(env).workload_profiles
+    resolved = resolve_profile_job(spec(), profiles)
+    assert resolved.caches[0].compatibility_version == "v2"
+    assert resolved.caches[0].read_only
+    assert resolve_profile_job(resolved, profiles) == resolved
+    profile["caches"] = [{"cacheRef": "scanner-rules", "target": "/opt/rules", "compatibilityVersion": "wrong"}]
+    env[WORKLOAD_PROFILES_ENV_KEY] = json.dumps([profile])
+    with pytest.raises(ContainerBackendConfigError, match="mismatched cache"):
+        resolve_container_backend_settings(env)
