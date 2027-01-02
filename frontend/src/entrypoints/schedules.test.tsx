@@ -152,10 +152,21 @@ function mockScheduleDetailFetch(fetchSpy: MockInstance, overrides: Record<strin
   });
 }
 
+async function enableSetupColumns(...labels: string[]) {
+  fireEvent.click(await screen.findByRole('button', { name: 'View options' }));
+  const options = screen.getByRole('dialog', { name: 'Schedule view options' });
+  for (const label of labels) {
+    const checkbox = within(options).getByRole('checkbox', { name: label }) as HTMLInputElement;
+    if (!checkbox.checked) fireEvent.click(checkbox);
+  }
+  fireEvent.click(within(options).getByRole('button', { name: 'Close' }));
+}
+
 describe("SchedulesPage", () => {
   let fetchSpy: MockInstance;
 
   beforeEach(() => {
+    window.localStorage.clear();
     window.history.pushState({}, "Test", "/schedules");
     fetchSpy = vi.spyOn(window, "fetch").mockResolvedValue({
       ok: true,
@@ -225,7 +236,7 @@ describe("SchedulesPage", () => {
     vi.mocked(navigateTo).mockReset();
   });
 
-  it("shows authored runtime columns without the old overview controls", async () => {
+  it("hides optional authored runtime columns until selected and remembers them", async () => {
     fetchSpy.mockResolvedValue({ ok: true, json: async () => ({ items: [{
       ...detailSchedule,
       providerProfile: 'codex-primary',
@@ -234,9 +245,13 @@ describe("SchedulesPage", () => {
         task: { runtime: { profileId: 'codex-primary', model: 'gpt-6', effort: 'high' } },
       } } },
     }] }) } as Response);
-    renderWithClient(<SchedulesPage payload={mockPayload} />);
+    const rendered = renderWithClient(<SchedulesPage payload={mockPayload} />);
     const table = await screen.findByRole('table', { name: 'Recurring schedules' });
-    await within(table).findByText('codex-primary');
+    await within(table).findByText(detailSchedule.name);
+    for (const name of ['Provider Profile', 'Repository', 'Model', 'Effort']) {
+      expect(within(table).queryByRole('columnheader', { name: new RegExp(name) })).toBeNull();
+    }
+    await enableSetupColumns('Provider Profile', 'Repository', 'Model', 'Effort');
     for (const name of ['Provider Profile', 'Repository', 'Model', 'Effort']) {
       expect(within(table).getByRole('columnheader', { name: new RegExp(name) })).toBeTruthy();
     }
@@ -251,6 +266,31 @@ describe("SchedulesPage", () => {
     expect(screen.queryByRole('region', { name: 'Schedule summary' })).toBeNull();
     expect(screen.queryByText('Managed recurring schedules for workflow targets.')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Create recurring schedule' })).toBeNull();
+    rendered.unmount();
+    renderWithClient(<SchedulesPage payload={mockPayload} />);
+    expect(await screen.findByText('codex-primary')).toBeTruthy();
+  });
+
+  it("shows a finished result and a newer run from the single list response", async () => {
+    fetchSpy.mockResolvedValue({ ok: true, json: async () => ({
+      items: [
+        { ...detailSchedule, lastResult: {
+          available: true, workflowId: 'mm:failed-last', endedAt: '2026-06-24T12:00:00Z',
+          state: 'failed', objectiveOutcome: 'failed', newerRunGoing: true,
+        } },
+        { ...detailSchedule, id: 'empty', name: 'No completed run', lastResult: { available: true } },
+        { ...detailSchedule, id: 'unavailable', name: 'Unavailable schedule', lastResult: { available: false } },
+      ],
+    }) } as Response);
+    renderWithClient(<SchedulesPage payload={mockPayload} />);
+    const row = await screen.findByRole('row', { name: /Nightly detail sweep/ });
+    const link = within(row).getByRole('link', { name: /failed/i });
+    expect(link.getAttribute('href')).toBe('/workflows/mm%3Afailed-last?source=temporal');
+    expect(within(row).getByText(new Date('2026-06-24T12:00:00Z').toLocaleString())).toBeTruthy();
+    expect(within(row).getByText('Running')).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /No completed run/ })).getAllByText('-').length).toBeGreaterThan(0);
+    expect(within(screen.getByRole('row', { name: /Unavailable schedule/ })).getByText('Unavailable')).toBeTruthy();
+    expect(fetchSpy.mock.calls.filter(([input]) => String(input).includes('/runs'))).toHaveLength(0);
   });
 
   it("keeps the recurring sidebar compact with state icons and a create action", async () => {
@@ -278,6 +318,7 @@ describe("SchedulesPage", () => {
       } },
     }] }) } as Response);
     renderWithClient(<SchedulesPage payload={mockPayload} />);
+    await enableSetupColumns('Provider Profile', 'Repository', 'Model', 'Effort');
     await screen.findByText('claude-primary');
     expect(screen.getByText('Tier 3')).toBeTruthy();
     expect(screen.getByText('medium')).toBeTruthy();
@@ -302,6 +343,7 @@ describe("SchedulesPage", () => {
     }] }) } as Response);
     renderWithClient(<SchedulesPage payload={mockPayload} />);
     const table = await screen.findByRole('table', { name: 'Recurring schedules' });
+    await enableSetupColumns('Provider Profile', 'Model', 'Effort');
     expect(await within(table).findByText('admitted-provider')).toBeTruthy();
     expect(within(table).getByText('admitted-model')).toBeTruthy();
     expect(within(table).getByText('high')).toBeTruthy();
@@ -338,6 +380,7 @@ describe("SchedulesPage", () => {
     expect(screen.getAllByText("Active").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Paused")).not.toBeNull();
     expect(screen.getByText("Needs attention")).not.toBeNull();
+    await enableSetupColumns("Repository");
     expect(screen.getByText("MoonLadderStudios/MoonMind")).not.toBeNull();
     expect(screen.getByText("Daily at 09:00").getAttribute("title")).toBe("0 9 * * *");
     expect(screen.getByText("Every Monday at 04:30")).not.toBeNull();
@@ -404,8 +447,14 @@ describe("SchedulesPage", () => {
       expect(await screen.findByLabelText("Recurring schedule cards")).not.toBeNull();
       const cards = screen.getByLabelText('Recurring schedule cards');
       for (const label of ['Provider Profile', 'Repository', 'Model', 'Effort']) {
-        expect(within(cards).getByText(label)).toBeTruthy();
+        expect(within(cards).queryByText(label)).toBeNull();
       }
+      await enableSetupColumns('Provider Profile', 'Repository');
+      expect(within(cards).getByText('Provider Profile')).toBeTruthy();
+      expect(within(cards).getByText('Repository')).toBeTruthy();
+      expect(within(cards).queryByText('Model')).toBeNull();
+      expect(within(cards).queryByText('Effort')).toBeNull();
+      expect(within(cards).getByText('Last result')).toBeTruthy();
       expect(within(cards).queryByText('Target')).toBeNull();
       expect(within(cards).queryByText('Dispatch')).toBeNull();
     } finally {
@@ -423,7 +472,7 @@ describe("SchedulesPage", () => {
     expect(await screen.findByText("Daily repository sweep")).not.toBeNull();
 
     expect(screen.queryByRole('columnheader', { name: 'Updated' })).toBeNull();
-    expect(screen.getByRole("columnheader", { name: "Actions" })).not.toBeNull();
+    expect(screen.getByRole("columnheader", { name: /^Actions/ })).not.toBeNull();
     // One "Run now" action per schedule definition row.
     expect(screen.getAllByRole("button", { name: /^Run .+ now$/ })).toHaveLength(3);
     // Pause for enabled definitions, Resume for the paused one.
@@ -887,6 +936,7 @@ describe("SchedulesPage", () => {
     renderWithClient(<SchedulesPage payload={mockPayload} />);
     await screen.findByText('Daily repository sweep');
     expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull();
+    await enableSetupColumns('Repository');
     fireEvent.click(screen.getByRole('button', { name: 'Repository filter. No filter applied.' }));
     expect(screen.getByRole('dialog', { name: 'Repository filter' })).toBeTruthy();
   });
@@ -960,6 +1010,7 @@ describe("SchedulesPage", () => {
     renderWithClient(<SchedulesPage payload={mockPayload} />);
     await screen.findByText("Daily repository sweep");
 
+    await enableSetupColumns('Provider Profile');
     fireEvent.click(screen.getByRole("button", { name: "Provider Profile filter. No filter applied." }));
     fireEvent.change(screen.getByLabelText("Provider Profile filter value"), { target: { value: "claude" } });
 
@@ -980,6 +1031,7 @@ describe("SchedulesPage", () => {
   it("sorts by the Provider Profile column through the server", async () => {
     renderWithClient(<SchedulesPage payload={mockPayload} />);
     await screen.findByText("Daily repository sweep");
+    await enableSetupColumns('Provider Profile');
     const sort = screen.getByRole("button", { name: "Provider Profile. Server sorted not active." });
     const header = sort.closest("th");
     expect(header?.getAttribute("aria-sort")).toBe("none");

@@ -1963,10 +1963,14 @@ async def test_static_pages_read_only_their_own_definitions(
             before = len(reads)
             page = await get(**query, **({"cursor": cursor} if cursor else {}))
             request_reads = reads[before:]
-            # A count, the page, and the narrow rows the totals need.
-            assert len(request_reads) == 3
+            # A count, the page, the narrow rows the totals need, and one
+            # last-result projection for the entire page (zero run rows here).
+            assert len(request_reads) == (4 if page["items"] else 3)
+            result_reads = [(columns, n) for columns, n in request_reads if "result_rank" in columns]
+            assert len(result_reads) == int(bool(page["items"]))
+            assert all(n == 0 for _, n in result_reads)
             assert _whole_rows(request_reads) == len(page["items"])
-            narrow = [(columns, n) for columns, n in request_reads if "policy" not in columns]
+            narrow = [(columns, n) for columns, n in request_reads if "policy" not in columns and "result_rank" not in columns]
             assert sorted(n for _, n in narrow) == sorted([1, enabled])
             assert all("target" not in columns for columns, _ in narrow)
             assert page["count"] == len(matching)
@@ -2188,3 +2192,65 @@ async def test_cancelled_list_request_leaves_no_describe_outstanding(
     assert temporal.outstanding == 0
     assert temporal.cancelled == 8
     assert len(temporal.describe_calls) == 8
+
+
+@pytest.mark.asyncio
+async def test_list_reports_latest_finished_execution_and_newer_running_without_per_row_reads(tmp_path):
+    from datetime import timedelta
+    from api_service.db.models import RecurringWorkflowRun, TemporalExecutionRecord
+    from moonmind.statuses.workflow import MoonMindWorkflowState
+    from api_service.db.models import TemporalWorkflowType
+
+    first = _stored_definition(name="First", schedule=False)
+    second = _stored_definition(name="Second", schedule=False)
+    now = datetime(2026, 12, 28, 9, tzinfo=UTC)
+    reads = []
+    async with _stored_schedules(tmp_path, [first, second]) as sessions:
+        async with sessions() as session:
+            for name, delta, state, close, outcome in [
+                ("old", -5, MoonMindWorkflowState.COMPLETED, -4, RecurringWorkflowRunOutcome.ENQUEUED),
+                ("failed", -3, MoonMindWorkflowState.FAILED, -2, RecurringWorkflowRunOutcome.ENQUEUED),
+                ("running", -1, MoonMindWorkflowState.EXECUTING, None, RecurringWorkflowRunOutcome.ENQUEUED),
+                ("skipped", 0, MoonMindWorkflowState.COMPLETED, 0, RecurringWorkflowRunOutcome.SKIPPED),
+            ]:
+                workflow_id = f"mm:{name}"
+                started = now + timedelta(hours=delta)
+                session.add(TemporalExecutionRecord(
+                    workflow_id=workflow_id, run_id=name, namespace="default",
+                    workflow_type=TemporalWorkflowType.USER_WORKFLOW,
+                    state=state, entry="user_workflow", owner_id=_LIST_OWNER,
+                    started_at=started, created_at=started,
+                    closed_at=None if close is None else now + timedelta(hours=close),
+                ))
+                session.add(RecurringWorkflowRun(
+                    definition_id=first.id, scheduled_for=started,
+                    outcome=outcome, temporal_workflow_id=workflow_id,
+                    created_at=started,
+                ))
+            await session.commit()
+        async with _list_api(sessions, _CountingTemporal(), reads=reads) as get:
+            page = await get(limit=50)
+    rows = {row["name"]: row for row in page["items"]}
+    result = rows["First"]["lastResult"]
+    assert result["available"] is True
+    assert result["workflowId"] == "mm:failed"
+    assert result["state"] == "failed"
+    assert _aware(result["endedAt"]) == now - timedelta(hours=2)
+    assert result["newerRunGoing"] is True
+    assert rows["Second"]["lastResult"]["available"] is True
+    assert rows["Second"]["lastResult"]["workflowId"] is None
+    assert sum("result_rank" in columns for columns, _ in reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_last_result_lookup_failure_does_not_hide_schedules(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        RecurringWorkflowsService, "last_results_for_definitions",
+        AsyncMock(side_effect=RuntimeError("lookup unavailable")),
+    )
+    definitions = [_stored_definition(name=f"Schedule {index}", schedule=False) for index in range(3)]
+    async with _listing_api(tmp_path, definitions, _CountingTemporal()) as get:
+        response = await get(limit=50)
+    assert response["count"] == 3
+    assert len(response["items"]) == 3
+    assert all(row["lastResult"]["available"] is False for row in response["items"])

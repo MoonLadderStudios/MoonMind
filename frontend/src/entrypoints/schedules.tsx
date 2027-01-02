@@ -20,7 +20,7 @@ import {
   type RecurringSortDirection,
   type RecurringSortKey,
 } from '../lib/recurringListQuery';
-import { DataTable } from '../components/tables/DataTable';
+import { DataTable, type Column } from '../components/tables/DataTable';
 import { DashboardActionDialog } from '../components/DashboardActionDialog';
 import { EntityDetailFrame } from '../components/EntityDetailFrame';
 import { CollectionSidebar, type CollectionSidebarRow } from '../components/CollectionSidebar';
@@ -40,6 +40,10 @@ import {
   readRecurringScheduleFocusRequest,
 } from '../lib/recurringScheduleFocus';
 import { formatStatusLabel } from '../utils/formatters';
+import {
+  readDashboardPreferences, updateDashboardPreferences,
+  SCHEDULE_SETUP_COLUMNS, type ScheduleSetupColumn,
+} from '../utils/dashboardPreferences';
 import { describeCadence, describeCron } from '../lib/cronCadence';
 
 const SCHEDULES_MOBILE_MEDIA_QUERY = '(max-width: 720px)';
@@ -53,6 +57,15 @@ const ScheduleSchema = z.object({
   cron: z.string(),
   timezone: z.string(),
   lastDispatchStatus: z.string().nullable().optional(),
+  lastResult: z.object({
+    available: z.boolean(),
+    workflowId: z.string().nullable().optional(),
+    endedAt: z.string().nullable().optional(),
+    state: z.string().nullable().optional(),
+    objectiveOutcome: z.string().nullable().optional(),
+    completionDisposition: z.string().nullable().optional(),
+    newerRunGoing: z.boolean().optional(),
+  }).nullable().optional(),
   lastDispatchError: z.string().nullable().optional(),
   providerReadinessWait: z.object({
     waiting: z.boolean(), count: z.number(), since: z.string(),
@@ -1748,14 +1761,43 @@ function ScheduleDetailPage({
   );
 }
 
+const SETUP_COLUMN_LABELS: Record<ScheduleSetupColumn, string> = {
+  providerProfile: 'Provider Profile', repository: 'Repository', model: 'Model', effort: 'Effort',
+};
+
+function ScheduleLastResult({ schedule }: { schedule: Schedule }) {
+  const result = schedule.lastResult;
+  if (!result?.available) return <span>Unavailable</span>;
+  return (
+    <div className="schedules-secondary-cell">
+      {result.workflowId && result.state && result.endedAt ? (
+        <>
+          <a href={`/workflows/${encodeURIComponent(result.workflowId)}?source=temporal`}>
+            <WorkflowLifecycleStatusPill
+              status={result.state}
+              objectiveOutcome={result.objectiveOutcome}
+              completionDisposition={result.completionDisposition}
+              enableMotion={false}
+            />
+          </a>
+          <span>{formatWhen(result.endedAt)}</span>
+        </>
+      ) : <span>-</span>}
+      {result.newerRunGoing ? <span>Running</span> : null}
+    </div>
+  );
+}
+
 function RecurringScheduleMobileList({
   schedules,
   isLoading,
   isError,
   error,
   emptyMessage,
+  setupColumns,
 }: {
   schedules: Schedule[];
+  setupColumns: Record<ScheduleSetupColumn, boolean>;
   isLoading: boolean;
   isError: boolean;
   error: unknown;
@@ -1811,21 +1853,25 @@ function RecurringScheduleMobileList({
               <dd>{formatWhen(schedule.nextRunAt)}</dd>
             </div>
             <div>
+              <dt>Last result</dt>
+              <dd><ScheduleLastResult schedule={schedule} /></dd>
+            </div>
+            {setupColumns.providerProfile ? <div>
               <dt>Provider Profile</dt>
               <dd>{displayValue(schedule.providerProfile)}</dd>
-            </div>
-            <div>
+            </div> : null}
+            {setupColumns.repository ? <div>
               <dt>Repository</dt>
               <dd>{targetRepository(schedule)}</dd>
-            </div>
-            <div>
+            </div> : null}
+            {setupColumns.model ? <div>
               <dt>Model</dt>
               <dd>{targetModel(schedule)}</dd>
-            </div>
-            <div>
+            </div> : null}
+            {setupColumns.effort ? <div>
               <dt>Effort</dt>
               <dd>{targetEffort(schedule)}</dd>
-            </div>
+            </div> : null}
           </dl>
         </li>
       ))}
@@ -2044,6 +2090,31 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
   const [sortDir, setSortDir] = useState<RecurringSortDirection>(initialUrlState.sortDir);
   const [openFilter, setOpenFilter] = useState<RecurringFilterKey | null>(null);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
+  const viewOptionsTrigger = useRef<HTMLButtonElement | null>(null);
+  const viewOptionsClose = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (viewOptionsOpen) viewOptionsClose.current?.querySelector("button")?.focus();
+  }, [viewOptionsOpen]);
+  const closeViewOptions = () => {
+    setViewOptionsOpen(false);
+    viewOptionsTrigger.current?.focus();
+  };
+  const [setupColumns, setSetupColumns] = useState(
+    () => readDashboardPreferences().recurringSetupColumnVisibility,
+  );
+  const changeSetupColumn = (column: ScheduleSetupColumn, enabled: boolean) => {
+    const updated = { ...setupColumns, [column]: enabled };
+    setSetupColumns(updated);
+    updateDashboardPreferences({ recurringSetupColumnVisibility: updated });
+  };
+  const viewOptionsButton = (
+    <Button variant="secondary" type="button" aria-label="View options"
+      aria-haspopup="dialog" aria-expanded={viewOptionsOpen}
+      onClick={(event) => { viewOptionsTrigger.current = event.currentTarget; setViewOptionsOpen(true); }}>
+      View options
+    </Button>
+  );
   const baseListEndpoint = useMemo(() => scheduleListEndpoint(payload), [payload]);
   const listEndpoint = useMemo(
     () => appendScheduleListParams(baseListEndpoint, filters, { pageSize, cursor, sort, sortDir }),
@@ -2210,6 +2281,7 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
       <RouterSearchListener onSearchChange={adoptUrlSearch} />
       <RecurringTableTitle />
       <section className="schedules-table-panel" aria-label="Recurring schedule list">
+        <div className="schedules-mobile-tools">
         <Button
           variant="icon"
           className="schedules-mobile-filter-entry"
@@ -2220,6 +2292,39 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
         >
           <ListFilter size={18} aria-hidden="true" />
         </Button>
+        {isMobileLayout ? viewOptionsButton : null}
+        </div>
+        {viewOptionsOpen ? (
+          <div className="workflow-list-advanced-filter-backdrop" role="presentation">
+            <div className="workflow-list-advanced-filter-drawer" role="dialog"
+              aria-modal="true" aria-label="Schedule view options"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') { event.preventDefault(); closeViewOptions(); }
+                if (event.key === 'Tab') {
+                  const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button, input'));
+                  const first = focusable[0];
+                  const last = focusable[focusable.length - 1];
+                  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+                  if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+                }
+              }}>
+              <div className="section-heading-row" ref={viewOptionsClose}>
+                <h3>View options</h3>
+                <Button variant="ghost" type="button" onClick={closeViewOptions}>Close</Button>
+              </div>
+              <fieldset className="workflow-list-view-options-group">
+                <legend>Optional setup columns</legend>
+                {SCHEDULE_SETUP_COLUMNS.map((column) => (
+                  <label className="checkbox" key={column}>
+                    <input type="checkbox" checked={setupColumns[column]}
+                      onChange={(event) => changeSetupColumn(column, event.target.checked)} />
+                    {SETUP_COLUMN_LABELS[column]}
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+          </div>
+        ) : null}
         {activeFilters.length > 0 ? (
           <div className="workflow-list-filter-chips" aria-label="Active filters" aria-live="polite">
             {activeFilters.map(([key, value]) => (
@@ -2282,6 +2387,7 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
             isError={isError}
             error={error}
             emptyMessage={emptyMessage}
+            setupColumns={setupColumns}
           />
         ) : null}
         <DataTable
@@ -2298,7 +2404,7 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
             }
             isError={isError}
             errorMessage={errorMessage(error, 'Failed to fetch schedules')}
-            columns={[
+            columns={([
               {
                 key: 'name',
                 header: (
@@ -2339,6 +2445,35 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
                 ),
               },
               {
+                key: 'cron',
+                header: (
+                  <RecurringColumnFilter
+                    filterKey="cadence"
+                    filters={filters}
+                    openFilter={openFilter}
+                    setOpenFilter={setOpenFilter}
+                    setFilter={setFilter}
+                  />
+                ),
+                render: (item) => (
+                  <div className="schedules-secondary-cell">
+                    <strong title={item.cron}>{describeCron(item.cron) ?? item.cron}</strong>
+                    <span>{displayValue(item.timezone)}</span>
+                  </div>
+                ),
+              },
+              {
+                key: 'nextRunAt',
+                header: sortableHeader('nextRunAt', 'Next Run'),
+                ariaSort: columnAriaSort('nextRunAt'),
+                render: (item) => formatWhen(item.nextRunAt),
+              },
+              {
+                key: 'lastResult',
+                header: 'Last result',
+                render: (item) => <ScheduleLastResult schedule={item} />,
+              },
+              {
                 key: 'providerProfile',
                 header: (
                   <RecurringColumnFilter
@@ -2368,31 +2503,13 @@ export function SchedulesPage({ payload }: { payload: BootPayload }) {
                 header: 'Effort',
                 render: targetEffort,
               },
-              {
-                key: 'cron',
-                header: (
-                  <RecurringColumnFilter
-                    filterKey="cadence"
-                    filters={filters}
-                    openFilter={openFilter}
-                    setOpenFilter={setOpenFilter}
-                    setFilter={setFilter}
-                  />
-                ),
-                render: (item) => (
-                  <div className="schedules-secondary-cell">
-                    <strong title={item.cron}>{describeCron(item.cron) ?? item.cron}</strong>
-                    <span>{displayValue(item.timezone)}</span>
-                  </div>
-                ),
-              },
-              {
-                key: 'nextRunAt',
-                header: sortableHeader('nextRunAt', 'Next Run'),
-                ariaSort: columnAriaSort('nextRunAt'),
-                render: (item) => formatWhen(item.nextRunAt),
-              },
-            ]}
+            ] satisfies Column<Schedule>[]).filter((column) => (
+              !SCHEDULE_SETUP_COLUMNS.includes(column.key as ScheduleSetupColumn)
+              || setupColumns[column.key as ScheduleSetupColumn]
+            ))}
+            rowActionsHeader={isMobileLayout ? 'Actions' : (
+              <div className="schedules-actions-header">Actions {viewOptionsButton}</div>
+            )}
             rowActions={(item) => (
               <ScheduleRowActions
                 schedule={item}

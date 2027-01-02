@@ -47,6 +47,9 @@ export const TOGGLEABLE_WORKFLOW_LIST_COLUMNS = [
 
 export type ToggleableWorkflowListColumn = (typeof TOGGLEABLE_WORKFLOW_LIST_COLUMNS)[number];
 
+export const SCHEDULE_SETUP_COLUMNS = ['providerProfile', 'repository', 'model', 'effort'] as const;
+export type ScheduleSetupColumn = (typeof SCHEDULE_SETUP_COLUMNS)[number];
+
 export const WORKFLOW_DETAIL_TABS: readonly WorkflowDetailTab[] = [
   'overview',
   'steps',
@@ -84,6 +87,8 @@ export type DashboardPreferences = {
    * always resolves to `table` regardless of this value (route-owned).
    */
   recurringListDisplayMode: CollectionListDisplayMode;
+  /** Optional setup columns in both recurring table and cards. */
+  recurringSetupColumnVisibility: Record<ScheduleSetupColumn, boolean>;
   /** Last recurring schedule definition explicitly opened by the operator. */
   lastSelectedDefinitionId: string;
   /**
@@ -121,6 +126,9 @@ export const DEFAULT_DASHBOARD_PREFERENCES: DashboardPreferences = {
   workflowListDisplayMode: 'sidebar',
   lastSelectedWorkflowId: '',
   recurringListDisplayMode: 'table',
+  recurringSetupColumnVisibility: {
+    providerProfile: false, repository: false, model: false, effort: false,
+  },
   lastSelectedDefinitionId: '',
   skillsListDisplayMode: 'table',
   lastSelectedSkillId: '',
@@ -237,6 +245,11 @@ export function sanitizeDashboardPreferences(value: unknown): DashboardPreferenc
       value.recurringListDisplayMode,
       DEFAULT_DASHBOARD_PREFERENCES.recurringListDisplayMode,
     ),
+    recurringSetupColumnVisibility: Object.fromEntries(SCHEDULE_SETUP_COLUMNS.map((column) => [
+      column,
+      isPlainObject(value.recurringSetupColumnVisibility)
+        && value.recurringSetupColumnVisibility[column] === true,
+    ])) as Record<ScheduleSetupColumn, boolean>,
     lastSelectedDefinitionId: sanitizeString(value.lastSelectedDefinitionId),
     skillsListDisplayMode: sanitizeListDisplayMode(
       value.skillsListDisplayMode,

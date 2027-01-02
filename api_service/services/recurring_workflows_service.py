@@ -65,7 +65,7 @@ from moonmind.runtime_intent import (
 from moonmind.security.acting_owner import acting_owner, current_owner_id
 from moonmind.security.operator_admission import OperatorAdmission
 from moonmind.security.resource_owner import OPERATOR_OWNER_ID
-from moonmind.statuses.workflow import workflow_objective_outcome
+from moonmind.statuses.workflow import TERMINAL_WORKFLOW_STATES, workflow_objective_outcome
 from moonmind.workflows.executions.execution_contract import (
     WorkflowContractError,
     reject_retired_vector_fields,
@@ -215,6 +215,18 @@ class ScheduleRunExecution:
     state: str
     objective_outcome: str | None = None
     completion_disposition: str | None = None
+
+@dataclass(frozen=True, slots=True)
+class ScheduleLastResult:
+    """Newest finished execution and whether a later execution is in progress."""
+
+    workflow_id: str | None = None
+    ended_at: datetime | None = None
+    state: str | None = None
+    objective_outcome: str | None = None
+    completion_disposition: str | None = None
+    newer_run_going: bool = False
+
 
 @dataclass(frozen=True, slots=True)
 class RecurringScheduleRuntimeSummary:
@@ -4110,6 +4122,90 @@ class RecurringWorkflowsService:
 
         # Temporal reconciliation could be added here in the future using adapter.describe_schedule
         return runs
+
+    async def last_results_for_definitions(
+        self, definition_ids: Iterable[UUID]
+    ) -> dict[UUID, ScheduleLastResult]:
+        """Read at most two execution rows per schedule in one bounded lookup.
+
+        A dispatch decision is not an execution. Rank known finished and
+        in-progress executions separately so a newer skipped dispatch, a
+        pending dispatch or a running execution never displaces the last result.
+        """
+        ids = list(dict.fromkeys(definition_ids))
+        if not ids:
+            return {}
+        run = RecurringWorkflowRun
+        execution = TemporalExecutionRecord
+        definition = RecurringWorkflowDefinition
+        terminal = execution.state.in_(TERMINAL_WORKFLOW_STATES)
+        started = func.coalesce(execution.started_at, execution.created_at)
+        rank_at = case((terminal, execution.closed_at), else_=started)
+        # Keep authorization tied to the recurring owner. The stored workflow
+        # ID is the dispatch receipt, rather than a user-supplied correlation.
+        conditions = [
+            run.definition_id.in_(ids),
+            run.outcome == RecurringWorkflowRunOutcome.ENQUEUED,
+            or_(~terminal, execution.closed_at.is_not(None)),
+        ]
+        if self._owner_id is not None:
+            conditions.append(definition.owner_id == self._owner_id)
+        ranked = (
+            select(
+                run.definition_id,
+                execution.workflow_id,
+                execution.state,
+                execution.closed_at,
+                started.label("started"),
+                execution.memo,
+                execution.finish_summary_json,
+                terminal.label("terminal"),
+                func.row_number().over(
+                    partition_by=(run.definition_id, terminal),
+                    order_by=(rank_at.desc(), started.desc(), run.id.desc()),
+                ).label("result_rank"),
+            )
+            .select_from(run)
+            .join(definition, run.definition_id == definition.id)
+            .join(execution, run.temporal_workflow_id == execution.workflow_id)
+            .where(*conditions)
+            .subquery()
+        )
+        # A savepoint contains a lookup failure to this optional projection;
+        # the already-read schedule list remains usable.
+        async with self._session.begin_nested():
+            rows = (await self._session.execute(
+                select(ranked).where(ranked.c.result_rank == 1)
+            )).all()
+        finished = {row.definition_id: row for row in rows if row.terminal}
+        running = {row.definition_id: row for row in rows if not row.terminal}
+        results: dict[UUID, ScheduleLastResult] = {}
+        for definition_id in ids:
+            last = finished.get(definition_id)
+            active = running.get(definition_id)
+            newer_run_going = active is not None and (
+                last is None or active.started > last.started
+            )
+            if last is None:
+                results[definition_id] = ScheduleLastResult(newer_run_going=newer_run_going)
+                continue
+            state = getattr(last.state, "value", last.state)
+            memo = last.memo if isinstance(last.memo, Mapping) else {}
+            results[definition_id] = ScheduleLastResult(
+                workflow_id=last.workflow_id,
+                ended_at=last.closed_at,
+                state=str(state),
+                objective_outcome=workflow_objective_outcome(
+                    state=str(state), memo=memo, finish_summary=last.finish_summary_json,
+                ),
+                completion_disposition=(
+                    "gated_continuation"
+                    if state == "completed" and memo.get("completionDisposition") == "gated_continuation"
+                    else None
+                ),
+                newer_run_going=newer_run_going,
+            )
+        return results
 
     async def run_executions_by_workflow_id(
         self,

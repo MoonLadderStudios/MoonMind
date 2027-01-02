@@ -3,7 +3,7 @@
 Owners: MoonMind Engineering
 Canonical for: the Schedules dashboard page, its recurring schedule table and sidebar, its group of one-time runs that have not started, schedule detail workspace composition, and shell/workspace list display behavior for schedules
 
-The page name, the one-time group, categories, Last result, and optional columns are a proposed design. The running dashboard calls this page Recurring, lists recurring schedules only, and always shows Provider Profile, Repository, Model, and Effort.
+The page name, the one-time group, and categories are proposed. The running dashboard calls this page Recurring and shows the latest finished run alongside optional setup columns.
 
 ---
 
@@ -157,7 +157,7 @@ Desktop table columns:
 | State | Active, Paused, Waiting for provider, or Needs attention; column filter. |
 | Cadence / Timezone | Human-readable cadence with raw cron tooltip; column filter. |
 | Next run | Next occurrence time; server sorting. |
-| Last result | How the newest finished run ended, and when, linked to that run; `-` until one finishes. Each set the run submitted for [review](./ReviewPage.md) adds a link, such as `Review 4 images`, which names the decision once there is one. |
+| Last result | How the newest finished run ended, and when, linked to that run; `-` until one finishes. Future review integration: each set the run submitted for [review](./ReviewPage.md) adds a link, such as `Review 4 images`, which names the decision once there is one. |
 | Provider Profile (optional) | Saved target's Provider Profile reference; column filter and server sorting. |
 | Repository (optional) | Saved repository name; column filter. |
 | Model (optional) | Saved admitted model, falling back to authored runtime model or tier. |
@@ -369,7 +369,7 @@ The admitted operator can manage every instance schedule; the UI
 must use the returned action fields and disabled reasons rather than infer
 permissions from scope or owner fields. Delete additionally requires the
 runtime-config route. Rows carry nested `target` metadata rather than a compact
-target summary, and gain the proposed `category` and `lastResult` fields.
+target summary. The list returns `lastResult` from a single bounded execution lookup for the page; the proposed `category` is not yet implemented. A result lookup failure marks its column unavailable without hiding schedules.
 
 ---
 
