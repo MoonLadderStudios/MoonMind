@@ -13,6 +13,8 @@ import re
 import shlex
 import shutil
 import tempfile
+import time
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
@@ -25,6 +27,11 @@ from moonmind.omnigent.git_identity import (
 from moonmind.omnigent.harness_platform.failures import (
     HarnessPlatformError,
     HarnessPlatformFailure,
+)
+from moonmind.omnigent.host_services.git_reference_cache import (
+    REFERENCE_DIRECTORY,
+    GitReferenceCache,
+    valid_scope,
 )
 from moonmind.omnigent.host_services.github_credentials import (
     github_clone_source_from_identity,
@@ -53,7 +60,7 @@ from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.schemas.workspace_locator_models import SandboxWorkspaceLocator
 from moonmind.security.acting_owner import current_owner_id, workflow_owner_id
 from moonmind.security.operator_admission import login_mode_enabled
-from moonmind.utils.workspace_paths import chown_tree, open_directory
+from moonmind.utils.workspace_paths import chown_tree, open_directory, reserved_workspace_path
 from moonmind.workflows.temporal.runtime.workspace_locators import (
     SandboxWorkspaceRecord,
     SandboxWorkspaceRecordStore,
@@ -96,6 +103,23 @@ async def _chown_restored_workspace(path: Path, uid: int, gid: int) -> None:
 def _is_transient_clone_failure(stderr: str) -> bool:
     """Return True when git stderr shows a transient transport failure."""
     return publication_failure_is_transient(stderr)
+
+
+def _observed_pack_bytes(stderr: str) -> int | None:
+    """Git's final Receiving objects progress gives an approximate pack size.
+
+    Not a wire-byte counter: protocol overhead and unreported tiny packs are
+    excluded. Keep only numeric estimates, never the raw progress or paths.
+    """
+    units = {"bytes": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+    sizes = [
+        int(float(number) * units[unit])
+        for number, unit in re.findall(
+            r"(?:^|[\r\n])Receiving objects: *100% \(\d{1,12}/\d{1,12}\), ([0-9]{1,9}(?:\.[0-9]{1,3})?) (bytes|KiB|MiB|GiB)",
+            stderr,
+        )
+    ]
+    return sum(sizes) if sizes else None
 
 
 def _requires_repository_clone(source: CompiledWorkspaceSource) -> bool:
@@ -178,6 +202,12 @@ def resolve_daemon_attachment_source(
     if not mode:
         daemon_root = os.getenv("WORKFLOW_WORKSPACE_DAEMON_ROOT", "").strip()
         mode = "remote" if daemon_root else "local"
+    root = Path(os.getenv("WORKFLOW_WORKSPACE_ROOT") or "/work/agent_jobs")
+    if reserved_workspace_path(path, root):
+        raise HarnessPlatformError(
+            "worker reference storage is not an attachment",
+            code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+        )
     if mode == "local":
         return {"kind": "bind", "sourceRef": str(Path(path).resolve())}
     if mode != "remote" or not _SAFE_VOLUME.fullmatch(workspace_volume):
@@ -420,7 +450,8 @@ class OmnigentWorkspaceMaterializer:
                     workspace_fenced=workspace_fenced,
                 )
             )
-        if candidate == self._root or not candidate.is_relative_to(self._root):
+        if (candidate == self._root or not candidate.is_relative_to(self._root)
+                or reserved_workspace_path(candidate, self._root)):
             raise HarnessPlatformError(
                 "workspace attachment escapes the configured workspace root",
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
@@ -1376,6 +1407,8 @@ class OmnigentWorkspaceMaterializer:
                 expected_step_execution_id=owner_step_execution_id,
                 must_exist=False,
             )
+            if reserved_workspace_path(candidate, self._root):
+                raise ValueError("workspace locator names worker cache storage")
             record_store.ensure(owner_record)
         except Exception as exc:
             raise HarnessPlatformError(
@@ -1711,7 +1744,23 @@ class OmnigentWorkspaceMaterializer:
         try:
             candidate.parent.mkdir(parents=True, exist_ok=True)
             staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=candidate.parent))
-            clone_candidate = await self._clone_into_volume(
+            # The cache is consulted only after the exact source-read
+            # admission and credential acquisition above. A warm clone still
+            # uses that credential and the current origin's advertised refs.
+            scope = None
+            reference_cache = None
+            if acquired is not None and os.getenv("MOONMIND_GIT_PACK_REUSE") == "1":
+                from moonmind.omnigent.host_services.git_pack_reuse import scoped_pack_key
+
+                try:
+                    scope = scoped_pack_key(
+                        acquired.binding, await current_owner_id(), clone_source,
+                        self._workspace_volume,
+                    )
+                    reference_cache = GitReferenceCache(self._root)
+                except Exception:
+                    _LOGGER.info("Workspace reference cache scope unavailable")
+            clone_arguments = dict(
                 staging=staging,
                 source=clone_source,
                 branch=branch,
@@ -1721,6 +1770,34 @@ class OmnigentWorkspaceMaterializer:
                 endpoint=identity.endpoint,
                 commit_sha=source.repository_commit_sha,
             )
+            clone_candidate = None
+            reference_failed = False
+            if reference_cache is not None and scope is not None:
+                with reference_cache.borrow(scope) as available:
+                    if available:
+                        try:
+                            clone_candidate = await self._clone_into_volume(
+                                **clone_arguments, reference_scope=scope,
+                            )
+                        except (HarnessPlatformError, TimeoutError):
+                            # Discard the attempt, not authorization. A clean
+                            # retry still uses the exact acquired source token.
+                            reference_failed = True
+                if reference_failed:
+                    reference_cache.discard(scope)
+                    _LOGGER.info("Workspace reference fallback: private clone required")
+            if clone_candidate is None:
+                clone_candidate = await self._clone_into_volume(**clone_arguments)
+                if reference_cache is not None and scope is not None:
+                    with reference_cache.seed_reservation(scope, clone_candidate) as reserved:
+                        if reserved:
+                            try:
+                                await self._seed_reference(
+                                    cache=reference_cache, scope=scope,
+                                    checkout=clone_candidate, staging=staging,
+                                )
+                            except Exception:
+                                _LOGGER.info("Workspace reference seed unavailable")
             if source.repository_commit_sha:
                 # The initial branch receipt is part of the unpublished
                 # checkout. A crash after promotion must not leave a detached
@@ -1737,6 +1814,35 @@ class OmnigentWorkspaceMaterializer:
                     clone_candidate, source.repository_commit_sha,
                     runtime_uid=runtime_uid, runtime_gid=runtime_gid,
                 )
+            # Only a new shared lease can lend physical extent comparison.
+            # The checkout is independently recoverable before this optional
+            # optimization, and the kernel never substitutes differing bytes.
+            if reference_cache is not None and scope is not None:
+                from moonmind.omnigent.host_services.git_pack_reuse import reuse_git_packs
+
+                with reference_cache.borrow(scope) as available:
+                    if available:
+                        try:
+                            task = asyncio.create_task(asyncio.to_thread(
+                                reuse_git_packs, reference_cache.root / scope,
+                                clone_candidate,
+                            ))
+                            try:
+                                reuse = await asyncio.shield(task)
+                            except asyncio.CancelledError:
+                                while not task.done():
+                                    try:
+                                        await asyncio.shield(task)
+                                    except asyncio.CancelledError:
+                                        continue
+                                task.result()
+                                raise
+                            _LOGGER.info(
+                                "Workspace pack reuse: hits=%s reused_bytes=%s fallback=%s",
+                                reuse.hits, reuse.reused_bytes, reuse.fallback,
+                            )
+                        except Exception:
+                            _LOGGER.info("Workspace physical reuse unavailable")
             _promote_absent_checkout(clone_candidate, candidate)
 
         finally:
@@ -1744,6 +1850,54 @@ class OmnigentWorkspaceMaterializer:
                 acquired.credential.clear()
             if staging is not None:
                 await asyncio.to_thread(shutil.rmtree, staging, ignore_errors=True)
+
+    async def _remove_reference_container(self, name: str) -> None:
+        async def remove() -> None:
+            try:
+                async with asyncio.timeout(15):
+                    await self._runner(["docker", "rm", "-f", name])
+            except Exception:
+                _LOGGER.info("Reference reader container removal unavailable; daemon lease retained")
+
+        task = asyncio.create_task(remove())
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        task.result()
+
+    async def _seed_reference(
+        self, *, cache: GitReferenceCache, scope: str, checkout: Path, staging: Path,
+    ) -> None:
+        """Build a separate bare reference from the trusted fresh checkout."""
+        seed = staging / "reference-seed"
+        image = os.getenv("MOONMIND_WORKSPACE_GIT_IMAGE", "alpine/git:v2.43.0")
+        source_path = "/work/" + checkout.relative_to(self._root).as_posix()
+        seed_path = "/work/" + seed.relative_to(self._root).as_posix()
+        # No network, no credential, no hardlinks, no inherited Git config.
+        # safe.directory is the exact private checkout chowned to the runtime.
+        script = (
+            'set -eu; umask 077; '
+            'env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 '
+            'GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git '
+            '-c safe.directory="$1" clone --bare --no-local --no-hardlinks -- "$1" "$2"; '
+            'env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 '
+            'GIT_CONFIG_GLOBAL=/dev/null git -C "$2" remote remove origin; '
+            'env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 '
+            'GIT_CONFIG_GLOBAL=/dev/null git -C "$2" fsck --full --no-reflogs'
+        )
+        argv = [
+            "docker", "run", "--rm", "--network", "none", "-v",
+            f"{self._workspace_volume}:/work", "--entrypoint", "/bin/sh",
+            image, "-ceu", script, "--", source_path, seed_path,
+        ]
+        started = time.monotonic()
+        code, _, _ = await self._runner(argv)
+        if code == 0:
+            size = cache.publish_seed(scope=scope, staging=seed)
+            _LOGGER.info("Workspace reference seed: bytes=%s duration_s=%.3f",
+                         size, time.monotonic()-started)
 
     async def _clone_into_volume(
         self,
@@ -1756,6 +1910,7 @@ class OmnigentWorkspaceMaterializer:
         runtime_gid: int,
         endpoint: str = "https://github.com",
         commit_sha: str | None = None,
+        reference_scope: str | None = None,
     ) -> Path:
         """Clone into the agent-workspaces volume through the Docker daemon.
 
@@ -1776,6 +1931,8 @@ class OmnigentWorkspaceMaterializer:
             authenticated=bool(token),
             endpoint=endpoint,
             commit_sha=commit_sha,
+            reference_scope=reference_scope,
+            report_transfer=os.getenv("MOONMIND_GIT_PACK_REUSE") == "1",
         )
         # The one-shot container reads the token on stdin and exposes it to Git
         # through an ephemeral credential helper. The clean source URL is the
@@ -1785,26 +1942,48 @@ class OmnigentWorkspaceMaterializer:
         # configuration rather than a secret, and a skill that owns its own
         # publication has nowhere else to read one from.
         resume_pin = False
-        for attempt in range(1, _CLONE_MAX_ATTEMPTS + 1):
+        started = time.monotonic()
+        observed_pack_bytes = None
+        attempts = 1 if reference_scope is not None else _CLONE_MAX_ATTEMPTS
+        for attempt in range(1, attempts + 1):
+            reference_container = (
+                f"moonmind-git-reference-{uuid.uuid4().hex}"
+                if reference_scope is not None else None
+            )
             if not resume_pin:
                 # A timeout kills the Docker client, but the daemon may still
                 # write to that attempt. Never reuse its directory, even if
                 # .git/HEAD exists: Git creates it before receiving objects.
-                target = staging / f"repository-{attempt}"
+                prefix = "reference-repository" if reference_scope is not None else "repository"
+                target = staging / f"{prefix}-{attempt}"
             argv = build_daemon_git_clone_argv(
                 **clone_options,
                 target_in_volume=target.relative_to(self._root).as_posix(),
                 resume_pinned_checkout=resume_pin,
             )
+            if reference_container is not None:
+                # An uncertain Docker CLI must not leave an unbounded reader.
+                # The daemon-side flock below remains the actual deletion fence
+                # even when the worker is canceled, lost, or cleanup is blocked.
+                argv[3:3] = ["--name", reference_container]
             try:
                 code, stdout, stderr = await self._runner(argv, token)
+            except asyncio.CancelledError:
+                if reference_container is not None:
+                    await self._remove_reference_container(reference_container)
+                raise
             except TimeoutError:
+                if reference_container is not None:
+                    await self._remove_reference_container(reference_container)
                 detail = "clone command timed out"
                 transient = True
                 resume_pin = False
             else:
                 if code == 0:
+                    observed_pack_bytes = _observed_pack_bytes(stderr or "")
                     break
+                if reference_container is not None:
+                    await self._remove_reference_container(reference_container)
                 detail = (stderr or "").strip()[-300:]
                 transient = _is_transient_clone_failure(stderr or "")
                 # Only a completed command with the trusted post-clone marker
@@ -1814,7 +1993,7 @@ class OmnigentWorkspaceMaterializer:
                     and _PINNED_CLONE_READY in (stdout or "").splitlines()
                     and (target / ".git" / "HEAD").is_file()
                 )
-            if not transient or attempt == _CLONE_MAX_ATTEMPTS:
+            if not transient or attempt == attempts:
                 raise HarnessPlatformError(
                     "sandbox workspace clone failed for the requested branch"
                     + (f": {detail}" if detail else ""),
@@ -1843,6 +2022,12 @@ class OmnigentWorkspaceMaterializer:
                 "sandbox workspace ownership handoff failed"
                 + (f": {detail}" if detail else ""),
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            )
+        if reference_scope is not None or os.getenv("MOONMIND_GIT_PACK_REUSE") == "1":
+            _LOGGER.info(
+                "Workspace clone: reference_hit=%s duration_s=%.3f observed_pack_bytes=%s",
+                reference_scope is not None, time.monotonic() - started,
+                observed_pack_bytes,
             )
         return target
 
@@ -1882,6 +2067,8 @@ def build_daemon_git_clone_argv(
     endpoint: str = "https://github.com",
     commit_sha: str | None = None,
     resume_pinned_checkout: bool = False,
+    reference_scope: str | None = None,
+    report_transfer: bool = False,
 ) -> list[str]:
     """Build a stdin-authenticated Docker argv for an in-volume git clone.
 
@@ -1916,6 +2103,17 @@ def build_daemon_git_clone_argv(
         raise HarnessPlatformError(
             "resuming checkout requires an admitted repository pin",
             code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+        )
+    reference_option = ""
+    if reference_scope is not None:
+        if not authenticated or not valid_scope(reference_scope) or resume_pinned_checkout:
+            raise HarnessPlatformError(
+                "workspace reference cache authority is unavailable or unsafe",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            )
+        reference_option = (
+            "--reference " + shlex.quote(f"/work/{REFERENCE_DIRECTORY}/{reference_scope}")
+            + " --dissociate "
         )
     host = github_host_from_endpoint(endpoint) if authenticated else ""
     identity_name = str(git_user_name or "").strip()
@@ -1964,7 +2162,9 @@ def build_daemon_git_clone_argv(
         "-c http.followRedirects=false "
         + helper_option
         + "clone "
-        '${1:+--branch "$1"} --single-branch -- "$2" "$3"; '
+        + reference_option
+        + ("--progress " if report_transfer else "")
+        + '${1:+--branch "$1"} --single-branch -- "$2" "$3"; '
     )
     if not resume_pinned_checkout:
         script += clone_script
@@ -1978,9 +2178,37 @@ def build_daemon_git_clone_argv(
             + git_environment + credential_environment + "git "
             "-c credential.helper= -c credential.useHttpPath=true -c http.extraHeader= "
             "-c http.followRedirects=false " + helper_option
-            + '-C "$3" fetch --no-tags -- "$2" "$6"; '
+            + '-C "$3" fetch --no-tags '
+            + ("--progress " if report_transfer else "")
+            + '-- "$2" "$6"; '
             + git_environment + 'git -C "$3" checkout --detach "$6"; '
             + 'test "$(' + git_environment + 'git -C "$3" rev-parse HEAD)" = "$6"'
+        )
+    if reference_scope is not None:
+        # The reference never becomes part of the promoted workspace. Check
+        # all object contents and actual ref connectivity, not only its HEAD.
+        script += (
+            '; test ! -e "$3/.git/objects/info/alternates"; '
+            'test ! -e "$3/.git/objects/info/http-alternates"; '
+            'test ! -e "$3/.git/commondir"; test ! -e "$3/.git/shallow"; '
+            'for item in objects/info/alternates objects/info/http-alternates '
+            'commondir shallow; do test ! -L "$3/.git/$item"; done; '
+            + git_environment + 'git -C "$3" fsck --full --no-reflogs'
+        )
+    if reference_scope is not None:
+        cache_lock = shlex.quote(f"/work/{REFERENCE_DIRECTORY}/.lock")
+        # Same shared kernel lock as the worker/GC. The outer shell keeps FD 9
+        # open throughout the daemon-side timeout; its children inherit the
+        # descriptor too. Client timeout, worker death and delayed container
+        # startup cannot turn a temporary borrow into an unfenced cache read.
+        # Missing flock/timeout is a safe private-clone fallback, never an
+        # unleased reference. The lock is opened read-only, without creation.
+        script = (
+            f"set -eu; test -f {cache_lock}; test ! -L {cache_lock}; "
+            f"exec 9<{cache_lock}; "
+            'if command -v flock >/dev/null 2>&1; then flock -n -s 9; '
+            'else busybox flock -n -s 9; fi; '
+            'timeout -k 10 600 /bin/sh -ceu ' + shlex.quote(script) + ' -- "$@"'
         )
     return [
         "docker",

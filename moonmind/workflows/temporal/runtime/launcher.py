@@ -48,6 +48,7 @@ from moonmind.utils.workspace_paths import (
     ensure_directory,
     open_directory,
     read_regular_file,
+    reserved_workspace_path,
 )
 from moonmind.workflows.executions.repository_contract import (
     DEFAULT_GIT_CONNECTION_REF,
@@ -1587,6 +1588,8 @@ class ManagedRuntimeLauncher:
     ) -> str | None:
         if workspace_path is not None:
             resolved = Path(workspace_path).expanduser().absolute()
+            if reserved_workspace_path(resolved, self._store.store_root.parent):
+                raise RuntimeError("worker service storage is not a managed workspace")
             with open_directory(resolved):
                 pass
             return str(resolved)

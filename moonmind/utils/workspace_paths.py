@@ -12,10 +12,36 @@ import stat
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+# Service-owned storage in the same physical deployment volume, never part of
+# a user/agent workspace or an independently admitted container attachment.
+GIT_REFERENCE_DIRECTORY = ".moonmind-git-references"
+WORKER_RESERVED_WORKSPACE_ROOTS = frozenset({GIT_REFERENCE_DIRECTORY})
+
+
+def reserved_workspace_subpath(subpath: str) -> bool:
+    parts = PurePosixPath(os.path.normpath(str(subpath))).parts
+    return bool(parts and parts[0] in WORKER_RESERVED_WORKSPACE_ROOTS)
+
+
+def reserved_workspace_path(path: str | Path, root: str | Path) -> bool:
+    """Reject reserved storage, aliases and broad parents that would expose it."""
+    given = Path(path).expanduser().absolute()
+    authority = Path(root).expanduser().absolute()
+    for candidate in {given, given.resolve()}:
+        for boundary in {authority, authority.resolve()}:
+            if boundary.is_relative_to(candidate):
+                return True
+            if candidate.is_relative_to(boundary):
+                relative = candidate.relative_to(boundary)
+                if reserved_workspace_subpath(relative.as_posix()):
+                    return True
+    return False
 
 
 @contextmanager

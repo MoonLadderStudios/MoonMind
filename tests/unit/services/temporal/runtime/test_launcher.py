@@ -7040,3 +7040,17 @@ async def test_structured_lore_target_controls_actual_workspace_identity(tmp_pat
         adapter.prepare_workspace.call_args.kwargs["repository"] == "approved-project"
     )
     assert adapter.prepare_workspace.call_args.kwargs["branch"] == "approved-branch"
+
+
+@pytest.mark.asyncio
+async def test_explicit_managed_workspace_path_cannot_select_worker_cache(tmp_path):
+    launcher = ManagedRuntimeLauncher(ManagedRunStore(tmp_path / "managed_runs"))
+    cache = tmp_path / ".moonmind-git-references"
+    cache.mkdir()
+    alias = tmp_path / "cache-alias"
+    alias.symlink_to(cache, target_is_directory=True)
+    for selected in (cache, alias, tmp_path):
+        with pytest.raises(RuntimeError, match="not a managed workspace"):
+            await launcher._prepare_workspace_path(
+                run_id="run-1", request=_make_request(), workspace_path=selected,
+            )

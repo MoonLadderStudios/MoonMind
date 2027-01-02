@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import tempfile
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -46,8 +48,34 @@ def fixture_hosts(*, mixed=False, rebound=False):
     path.write_text("\n".join(lines) + "\n")
 
 
+@pytest.fixture
+def scoped_job_workspace():
+    root = Path(__file__).resolve().parents[3]
+    # The dedicated CI driver and daemon share the checkout at the same path.
+    # Keep the test's workspace there, but mount only its admitted sandbox.
+    # The CI dependency-only image needs these exact source modules for its
+    # HTTPX and Chromium client options; never mount the worker authority root.
+    with tempfile.TemporaryDirectory(
+        prefix=".moonmind-scoped-test-", dir=root
+    ) as directory:
+        worker_root = Path(directory)
+        workspace = worker_root / "temporal_sandbox" / "fixtures" / "repo"
+        for relative in (
+            "moonmind/__init__.py",
+            "moonmind/security/__init__.py",
+            "moonmind/security/egress_policy.py",
+            "moonmind/security/native_network.py",
+        ):
+            target = workspace / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / relative, target)
+        yield worker_root
+
+
 @pytest.mark.asyncio
-async def test_real_scoped_launch_connections_and_owned_lifecycle(monkeypatch):
+async def test_real_scoped_launch_connections_and_owned_lifecycle(
+    monkeypatch, scoped_job_workspace
+):
     root = Path(__file__).resolve().parents[3]
     image = os.environ["MOONMIND_SCOPED_TEST_IMAGE"]
     prefix = "moonmind-test-egress-" + uuid4().hex[:10]
@@ -308,7 +336,7 @@ async def test_real_scoped_launch_connections_and_owned_lifecycle(monkeypatch):
             }
         )
         backend = DockerContainerJobBackend(
-            workspace_root=root,
+            workspace_root=scoped_job_workspace,
             settings=settings,
             command_runner=runner,
             evidence_publisher=publish,
@@ -331,8 +359,12 @@ async def test_real_scoped_launch_connections_and_owned_lifecycle(monkeypatch):
                     "command": ["sleep", "90"],
                 },
             },
-            resolvedWorkspaceRef=str(root),
             resolvedImageRef=resolved_image,
+        )
+        resolved = await backend.resolve_workspace(request)
+        request.resolved_workspace_ref = resolved.resolved_workspace_ref
+        assert request.resolved_workspace_ref == str(
+            (scoped_job_workspace / "temporal_sandbox" / "fixtures" / "repo").resolve()
         )
         lease = backend._scoped_lease(request)
         leases.append(lease)

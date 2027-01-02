@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from moonmind.utils.workspace_paths import reserved_workspace_path
 from moonmind.schemas.workspace_locator_models import (
     WORKSPACE_AUTHORITY_MISMATCH,
     WORKSPACE_IDENTITY_MISMATCH,
@@ -897,7 +898,8 @@ def resolve_sandbox_workspace_locator(
             WORKSPACE_AUTHORITY_MISMATCH, "sandbox workspace identity escapes its authority"
         )
     workspace = (owned_root / locator.relative_path).resolve()
-    if not workspace.is_relative_to(owned_root):
+    if (not workspace.is_relative_to(owned_root)
+            or reserved_workspace_path(workspace, workspace_root)):
         raise WorkspaceLocatorResolutionError(
             WORKSPACE_AUTHORITY_MISMATCH, "sandbox relative path escapes its workspace"
         )
@@ -932,7 +934,8 @@ def workspace_volume_subpath(path: Path) -> str:
         )
     worker_root = Path(worker_root_text).resolve()
     resolved = path.resolve()
-    if resolved == worker_root or not resolved.is_relative_to(worker_root):
+    if (resolved == worker_root or not resolved.is_relative_to(worker_root)
+            or reserved_workspace_path(path, worker_root)):
         raise WorkspaceLocatorResolutionError(
             WORKSPACE_AUTHORITY_MISMATCH,
             "workspace is outside the daemon mapping authority",
@@ -982,6 +985,11 @@ def daemon_visible_workspace_path(
         else os.getenv("WORKFLOW_WORKSPACE_DAEMON_ROOT", "")
     ).strip()
     resolved = path.resolve()
+    if worker_root_text and reserved_workspace_path(path, worker_root_text):
+        raise WorkspaceLocatorResolutionError(
+            WORKSPACE_AUTHORITY_MISMATCH,
+            "worker service storage cannot be mounted as a workspace",
+        )
 
     mode = os.getenv("WORKFLOW_DOCKER_DAEMON_MODE", "").strip().lower()
     if not mode:
@@ -1055,7 +1063,8 @@ def resolve_managed_workspace_locator(
         )
     workspace_root = Path(record.workspace_path).resolve()
     store_authority = store.store_root.resolve().parent
-    if not workspace_root.is_relative_to(store_authority):
+    if (not workspace_root.is_relative_to(store_authority)
+            or reserved_workspace_path(record.workspace_path, store_authority)):
         raise WorkspaceLocatorResolutionError(
             WORKSPACE_AUTHORITY_MISMATCH, "managed workspace is outside the configured store"
         )
@@ -1065,7 +1074,8 @@ def resolve_managed_workspace_locator(
         or (locator.relative_path == "repo" and workspace_root.name == "repo")
         else (workspace_root / locator.relative_path).resolve()
     )
-    if not workspace.is_relative_to(workspace_root):
+    if (not workspace.is_relative_to(workspace_root)
+            or reserved_workspace_path(workspace, store_authority)):
         raise WorkspaceLocatorResolutionError(
             WORKSPACE_AUTHORITY_MISMATCH, "managed relative path escapes its workspace"
         )

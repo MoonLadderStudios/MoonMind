@@ -3,6 +3,7 @@
 import json
 
 import pytest
+import pytest_asyncio
 
 from moonmind.config.container_backend_settings import (
     resolve_container_backend_settings,
@@ -402,8 +403,8 @@ class LeaseDocker:
         return 0, result, b""
 
 
-@pytest.fixture
-def lease_setup(tmp_path, monkeypatch):
+@pytest_asyncio.fixture
+async def lease_setup(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -430,11 +431,14 @@ def lease_setup(tmp_path, monkeypatch):
         published[name] = json.loads(data)
         return "artifacts/" + name
 
+    # The worker root is service-owned. Use the same admitted sandbox locator
+    # as a real Container Job instead of fabricating a receipt for the root.
+    workspace = tmp_path / "temporal_sandbox" / "assessment-one" / "repo"
+    workspace.mkdir(parents=True)
     request = ContainerJobActivityRequest(
         jobId="container-job:" + "a" * 32,
         ownershipToken="scope-owned-token",
         request=submission(command=["true"]),
-        resolvedWorkspaceRef=str(tmp_path),
         resolvedImageRef="sha256:" + "2" * 64,
     )
     backend = DockerContainerJobBackend(
@@ -443,6 +447,9 @@ def lease_setup(tmp_path, monkeypatch):
         command_runner=docker,
         evidence_publisher=publish,
     )
+    resolved = await backend.resolve_workspace(request)
+    request.resolved_workspace_ref = resolved.resolved_workspace_ref
+    assert request.resolved_workspace_ref == str(workspace.resolve())
     return scoped_egress, docker, request, backend, published
 
 
