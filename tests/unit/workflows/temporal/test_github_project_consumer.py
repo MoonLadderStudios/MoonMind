@@ -473,6 +473,12 @@ async def test_verified_transition_survives_an_issue_read_failure(
     monkeypatch.setattr(github_project, "_read_issue", read_issue)
     provider.issues[1] = issue(1, state="closed", state_reason="completed")
     service = GitHubService()
+    # The fixture supplies an isolated provider, not an admitted live run.
+    # Route fresh issue reads through that same mocked admitted reader.
+    monkeypatch.setattr(
+        service, "_operation_headers",
+        AsyncMock(return_value=({"Authorization": "Bearer test"}, None)),
+    )
     monkeypatch.setattr(
         service,
         "read_pull_request",
