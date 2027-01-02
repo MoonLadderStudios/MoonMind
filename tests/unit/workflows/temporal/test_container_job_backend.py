@@ -2660,3 +2660,166 @@ async def test_resolve_external_state_never_grants_workspace_store_root(tmp_path
     request = _request(tmp_path, workspaceRef={"kind": "external_state", "artifactRef": "."})
     with pytest.raises(RuntimeError, match="workspace is unavailable"):
         await backend.resolve_workspace(request)
+
+
+@pytest.mark.asyncio
+async def test_login_private_cache_is_reused_by_human_not_execution(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal import container_job_backend as backend_module
+
+    monkeypatch.setattr(backend_module, "login_mode_enabled", lambda: True)
+    alice = "11111111-1111-4111-8111-111111111111"
+    bob = "22222222-2222-4222-8222-222222222222"
+    volumes = {}
+
+    async def runner(args):
+        if args[:2] == ("volume", "create"):
+            volumes.setdefault(
+                args[-1], dict(args[i + 1].split("=", 1) for i, value in enumerate(args) if value == "--label")
+            )
+            return 0, b"", b""
+        assert args[:2] == ("volume", "inspect")
+        return 0, json.dumps(volumes[args[-1]]).encode(), b""
+
+    settings = resolve_container_backend_settings(DECLARED_CACHE_SOURCES_ENV)
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path, settings=settings, command_runner=runner,
+    )
+    cache = settings.cache_source(PRIMARY_CACHE_REF)
+    request = _request(tmp_path)
+    names = {}
+    for owner in (alice, bob, alice):
+        user_request = request.model_copy(update={"owner": request.owner.model_copy(
+            update={"principal_id": owner, "principal_type": "user"}
+        )})
+        name = await backend._ensure_cache_volume(cache, request=user_request)
+        assert name != cache.volume_name
+        assert names.setdefault(owner, name) == name
+    assert names[alice] != names[bob]
+
+    async def owner_of(workflow_id, *, require_user):
+        assert require_user and workflow_id == "mm:3254"
+        return alice
+
+    monkeypatch.setattr(backend_module, "workflow_owner_id", owner_of)
+    assert await backend._ensure_cache_volume(cache, request=request) == names[alice]
+    volumes[names[alice]] = volumes[names[bob]].copy()
+    with pytest.raises(RuntimeError, match="owner cannot be verified"):
+        await backend._ensure_cache_volume(cache, request=request)
+
+
+@pytest.mark.asyncio
+async def test_login_container_job_workspace_requires_same_owner(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal import container_job_backend as backend_module
+    from moonmind.workflows.temporal.runtime.workspace_locators import (
+        SandboxWorkspaceRecord, SandboxWorkspaceRecordStore,
+    )
+
+    alice = "11111111-1111-4111-8111-111111111111"
+    bob = "22222222-2222-4222-8222-222222222222"
+
+    async def owner_of(workflow_id, *, require_user):
+        assert require_user
+        return {"alice-run": alice, "bob-run": bob}[workflow_id]
+
+    monkeypatch.setattr(backend_module, "login_mode_enabled", lambda: True)
+    monkeypatch.setattr(backend_module, "workflow_owner_id", owner_of)
+    commands = []
+    backend = _cache_backend(tmp_path, commands)
+    for owner, run in ((alice, "alice-run"), (bob, "bob-run")):
+        path = tmp_path / "temporal_sandbox" / run / "repo"
+        path.mkdir(parents=True)
+        SandboxWorkspaceRecordStore(tmp_path).ensure(SandboxWorkspaceRecord(
+            workspace_id=run, workflow_id=run, step_execution_id="s", relative_path="repo",
+        ))
+        request = _request(tmp_path, workspaceRef={"kind": "sandbox", "workspaceId": run, "relativePath": "repo"})
+        own = request.model_copy(update={"owner": request.owner.model_copy(
+            update={"principal_id": owner, "principal_type": "user"}
+        )})
+        resolved = await backend.resolve_workspace(own)
+        assert resolved.resolved_workspace_ref == str(path)
+        # Replay cannot replace the resolved path with an adjacent owner's directory.
+        tampered = own.model_copy(update={"resolved_workspace_ref": str(tmp_path / "other-owner")})
+        with pytest.raises(RuntimeError, match="no longer matches"):
+            await backend.create_container(tampered)
+        other = own.model_copy(update={"owner": own.owner.model_copy(
+            update={"principal_id": bob if owner == alice else alice}
+        )})
+        with pytest.raises(RuntimeError, match="owner cannot be verified"):
+            await backend.resolve_workspace(other)
+    assert not commands
+
+
+@pytest.mark.asyncio
+async def test_login_cache_aliases_share_only_the_same_owners_volume(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal import container_job_backend as backend_module
+
+    monkeypatch.setattr(backend_module, "login_mode_enabled", lambda: True)
+    alice = "11111111-1111-4111-8111-111111111111"
+    bob = "22222222-2222-4222-8222-222222222222"
+    sources = [
+        {"cacheRef": "scanner-feeds", "volumeName": "scanner_feeds_volume",
+         "target": "/opt/moonmind-scanner-feeds", "readOnly": False},
+        {"cacheRef": "scanner-db", "volumeName": "scanner_feeds_volume",
+         "target": "/opt/moonmind-scanner-db", "readOnly": True},
+    ]
+    volumes, commands = {}, []
+    legacy_runner = _recording_runner(commands)
+
+    async def runner(args):
+        if args[:2] == ("volume", "create"):
+            volumes.setdefault(
+                args[-1], dict(args[i + 1].split("=", 1) for i, item in enumerate(args) if item == "--label")
+            )
+            return 0, b"", b""
+        if args[:2] == ("volume", "inspect"):
+            return 0, json.dumps(volumes[args[-1]]).encode(), b""
+        return await legacy_runner(args)
+
+    settings = resolve_container_backend_settings({
+        **DECLARED_CACHE_SOURCES_ENV,
+        "MOONMIND_CONTAINER_BACKEND_CACHE_SOURCES": json.dumps(sources),
+    })
+    backend = DockerContainerJobBackend(
+        workspace_root=tmp_path, settings=settings, command_runner=runner,
+    )
+
+    from moonmind.workflows.temporal.runtime.workspace_locators import (
+        SandboxWorkspaceRecord, SandboxWorkspaceRecordStore,
+    )
+
+    async def owner_of(workflow_id, *, require_user):
+        assert require_user
+        return workflow_id
+
+    monkeypatch.setattr(backend_module, "workflow_owner_id", owner_of)
+    for owner in (alice, bob):
+        path = tmp_path / "temporal_sandbox" / owner / "repo"
+        path.mkdir(parents=True)
+        SandboxWorkspaceRecordStore(tmp_path).ensure(SandboxWorkspaceRecord(
+            workspace_id=owner, workflow_id=owner, step_execution_id="s", relative_path="repo",
+        ))
+
+    async def mount(owner, index):
+        ref = sources[index]
+        request = _request(tmp_path, workspaceRef={
+            "kind": "sandbox", "workspaceId": owner, "relativePath": "repo",
+        }, caches=[{
+            "cacheRef": ref["cacheRef"], "target": ref["target"], "readOnly": ref["readOnly"],
+        }])
+        request = request.model_copy(update={"owner": request.owner.model_copy(
+            update={"principal_id": owner, "principal_type": "user"}
+        )})
+        resolved = await backend.resolve_workspace(request)
+        request = request.model_copy(update={"resolved_workspace_ref": resolved.resolved_workspace_ref})
+        await backend.create_container(request)
+        command = next(command for command in reversed(commands) if command[0] == "create")
+        return next(item for item in command if item.startswith("type=volume,src="))
+
+    alice_writer = await mount(alice, 0)
+    alice_reader = await mount(alice, 1)
+    bob_reader = await mount(bob, 1)
+    assert alice_writer.split(",dst=")[0] == alice_reader.split(",dst=")[0]
+    assert alice_reader.split(",dst=")[0] != bob_reader.split(",dst=")[0]
+    assert not alice_writer.endswith(",readonly")
+    assert alice_reader.endswith(",readonly") and bob_reader.endswith(",readonly")
+    assert len(volumes) == 2

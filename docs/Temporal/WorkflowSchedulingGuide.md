@@ -99,6 +99,14 @@ Temporal Schedules are the authoritative recurring scheduling system for Tempora
 2. API creates a Temporal Schedule object that starts a workflow execution on each cadence tick.
 3. Each triggered workflow appears in Temporal Visibility as a normal execution with `mm_state=initializing` (or `scheduled` if `start_delay` is applied per-run).
 
+#### Scheduled GitHub Actions dispatch
+
+Use the **GitHub Actions dispatch** preset for a standalone native Tool schedule, not an agent or shell command. Select an existing repository connection authorized for `actions_dispatch` (GitHub Actions write, which also permits reading the run), its repository ID/name, workflow ID/path, fixed ref, slot timezone and typed inputs. Do not put credentials in these inputs; the receiving workflow owns its secrets. The receiving GitHub workflow must explicitly declare `plan_only`, `expected_at`, `logical_slot` and `run_name` inputs and set its run name to the exact `run_name` input. It must enforce non-publishing mode itself. The scheduled occurrence supplies the expected UTC time and local-date slot; an authored input cannot override either.
+
+Create a disabled or temporary plan-only schedule and use **Run now** plus a scheduled plan-only occurrence to qualify the real credential and receiving workflow before any production cutover. Run now cannot dispatch publishing mode. A publishing schedule requires overlap skip, one concurrent run, catchup last, and no jitter. Disable the other production clock before enabling publishing and retain its rollback configuration. The receiving workflow must preserve its own duplicate and publishing guards.
+
+An exclusive effect is recorded on the scheduler's occurrence before sending a dispatch. The exact returned run ID is retained when available. A lost acknowledgement, unavailable evidence or ambiguous match stays uncertain and subsequent activity retries only reconcile that occurrence; an empty run listing never authorizes another POST. Results record the scheduled and actual Temporal start, GitHub creation time, actor and run status. An accepted dispatch is not a successful build.
+
 #### Schedule policy options
 
 | Policy | Description | Default |

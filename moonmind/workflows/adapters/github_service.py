@@ -251,12 +251,43 @@ def _positive_id(value: Any) -> int:
     return value
 
 
-def _actions_validate_input(repository: str, pr_number: int, head_sha: str) -> None:
+def _actions_validate_input(
+    repository: str, pr_number: int | None, head_sha: str, *, allow_no_pr: bool = False,
+) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or any(part in {".", ".."} for part in repository.split("/")):
         raise ValueError("A repository owner/name is required")
-    _positive_id(pr_number)
+    if pr_number is not None or not allow_no_pr:
+        _positive_id(pr_number)
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head_sha):
         raise ValueError("An exact commit SHA is required")
+
+
+def _actions_dispatch_receipt(
+    receipt: Mapping[str, Any], repository: str, head_sha: str,
+) -> dict[str, Any]:
+    """Validate the existing dispatch owner's exact observation identity.
+
+    This is an evidence read only, not dispatch authority or a test verdict.
+    The verifier still interprets actual bytes against the candidate and scope.
+    """
+    required = {
+        "repository", "runId", "runAttempt", "workflowId", "workflowPath",
+        "dispatchRef", "workflowHeadSha", "candidateSha", "correlationKey", "runDisplayTitle",
+    }
+    if (
+        not isinstance(receipt, Mapping) or set(receipt) != required
+        or receipt["repository"] != repository or receipt["candidateSha"] != head_sha
+        or any(not isinstance(receipt[key], str) or not receipt[key] or len(receipt[key]) > 512
+               for key in required - {"runId", "runAttempt", "workflowId"})
+        or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", receipt["workflowHeadSha"])
+        or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml", receipt["workflowPath"])
+        or not receipt["dispatchRef"].startswith("refs/heads/")
+        or receipt["correlationKey"] not in receipt["runDisplayTitle"]
+    ):
+        raise ValueError("Dispatched evidence needs an exact, candidate-bound workflow run receipt")
+    for key in ("runId", "runAttempt", "workflowId"):
+        _positive_id(receipt[key])
+    return dict(receipt)
 
 
 async def _actions_response_bytes(response: httpx.Response, limit: int) -> bytes:
@@ -526,7 +557,7 @@ class GitHubService:
     async def read_actions_evidence(
         self,
         repository: str,
-        pr_number: int,
+        pr_number: int | None,
         head_sha: str,
         *,
         admitted_workflow_id: str,
@@ -534,6 +565,7 @@ class GitHubService:
         artifact_names: Sequence[str] = (),
         verify_candidate_only: bool = False,
         pull_request_url: str = "",
+        dispatch_receipt: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Collect bounded actual evidence for one admitted PR revision.
 
@@ -546,7 +578,14 @@ class GitHubService:
         A supplied ``pull_request_url`` must be the PR the admitted connection
         serves, so a URL from another host never selects this connection's PR.
         """
-        _actions_validate_input(repository, pr_number, head_sha)
+        dispatch = (
+            _actions_dispatch_receipt(dispatch_receipt, repository, head_sha)
+            if dispatch_receipt is not None else None
+        )
+        _actions_validate_input(repository, pr_number, head_sha, allow_no_pr=dispatch is not None)
+        if dispatch and (not artifact_names or (pr_number is None and pull_request_url)):
+            raise ValueError("Dispatched evidence requires named artifacts and a consistent candidate")
+        run_head_sha = dispatch["workflowHeadSha"] if dispatch else head_sha
         if not str(admitted_workflow_id or "").strip():
             raise ValueError("An admitted workflow is required for evidence collection")
         if isinstance(workflow_identities, (str, bytes)) or isinstance(artifact_names, (str, bytes)):
@@ -563,12 +602,22 @@ class GitHubService:
             "retryable": True, "evidenceSetDigest": None, "semanticDigest": None, "excludedArtifacts": [],
             "collectionComplete": False, "pendingRunIds": [],
         }
+        if dispatch:
+            result["dispatchReceipt"] = dispatch
         phase = "admitted_repository_read"
         try:
             api_base, headers = await self._repository_reader(repository, None, admitted_workflow_id)
             root = f"{api_base.rstrip('/')}/repos/{repository}"
             async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
                 async def read_pr() -> dict[str, Any]:
+                    if pr_number is None:
+                        # A merged candidate needs no new source PR. The exact
+                        # candidate commit and repository still bind this read.
+                        repo = await _actions_json(client, root, headers)
+                        if str(repo.get("full_name") or "").casefold() != repository.casefold():
+                            raise _ActionsEvidenceGap("candidate_repository_identity_mismatch")
+                        result["observedHeadSha"] = head_sha
+                        return {"base": {"repo": repo}, "head": {"repo": repo}}
                     pr = await _actions_json(client, f"{root}/pulls/{pr_number}", headers)
                     if (
                         pr.get("number") != pr_number
@@ -600,20 +649,25 @@ class GitHubService:
                     result.update(status="ready", retryable=False, collectionComplete=True)
                     return result
                 repo_id = _positive_id(((pr.get("base") or {}).get("repo") or {}).get("id"))
-                head_repo_id = _positive_id(((pr.get("head") or {}).get("repo") or {}).get("id"))
+                head_repo_id = repo_id if dispatch else _positive_id(((pr.get("head") or {}).get("repo") or {}).get("id"))
                 phase = "workflow_runs_read"
-                listing = await _actions_json(client, f"{root}/actions/runs", headers,
-                    params={"head_sha": head_sha, "per_page": _ACTIONS_MAX_RUNS})
-                runs = listing.get("workflow_runs")
-                if not isinstance(runs, list) or listing.get("total_count") != len(runs) or len(runs) > _ACTIONS_MAX_RUNS:
-                    raise _ActionsEvidenceGap("workflow_run_inventory_incomplete")
+                if dispatch:
+                    # Workflow revision A runs against requested candidate B.
+                    # Never search for a candidate-head run or a same-name job.
+                    runs = [await _actions_json(client, f"{root}/actions/runs/{dispatch['runId']}", headers)]
+                else:
+                    listing = await _actions_json(client, f"{root}/actions/runs", headers,
+                        params={"head_sha": head_sha, "per_page": _ACTIONS_MAX_RUNS})
+                    runs = listing.get("workflow_runs")
+                    if not isinstance(runs, list) or listing.get("total_count") != len(runs) or len(runs) > _ACTIONS_MAX_RUNS:
+                        raise _ActionsEvidenceGap("workflow_run_inventory_incomplete")
                 seen_workflows, seen_names, seen_runs = set(), set(), set()
                 archive_count, expanded_bytes, file_count = 0, 0, 0
                 pending = False
 
                 def validate_run(run: dict[str, Any], run_id: int | None = None, attempt: int | None = None) -> None:
                     if (
-                        run.get("head_sha") != head_sha
+                        run.get("head_sha") != run_head_sha
                         or str((run.get("repository") or {}).get("full_name", "")).lower() != repository.lower()
                         or (run.get("repository") or {}).get("id") != repo_id
                         or (run.get("head_repository") or {}).get("id") != head_repo_id
@@ -621,6 +675,16 @@ class GitHubService:
                         or (attempt is not None and run.get("run_attempt") != attempt)
                     ):
                         raise _ActionsEvidenceGap("workflow_run_identity_mismatch")
+                    if dispatch and (
+                        run.get("id") != dispatch["runId"]
+                        or run.get("run_attempt") != dispatch["runAttempt"]
+                        or run.get("workflow_id") != dispatch["workflowId"]
+                        or str(run.get("path") or "").split("@", 1)[0] != dispatch["workflowPath"]
+                        or run.get("event") != "workflow_dispatch"
+                        or run.get("head_branch") != dispatch["dispatchRef"].removeprefix("refs/heads/")
+                        or run.get("display_title") != dispatch["runDisplayTitle"]
+                    ):
+                        raise _ActionsEvidenceGap("dispatched_run_identity_mismatch")
 
                 for listed_run in runs:
                     if not isinstance(listed_run, dict):
@@ -662,7 +726,7 @@ class GitHubService:
                         try:
                             diagnostic_files, diagnostic_gaps = await _actions_job_diagnostics(
                                 client, root, headers, run_id=run_id, attempt=attempt,
-                                head_sha=head_sha, started=started,
+                                head_sha=run_head_sha, started=started,
                             )
                             run_files.extend({**item, "workflowId": workflow_id, "workflowPath": path} for item in diagnostic_files)
                             result["gaps"].extend(diagnostic_gaps)
@@ -695,7 +759,7 @@ class GitHubService:
                         created = _parse_github_timestamp(artifact.get("created_at"))
                         if (
                             not isinstance(name, str) or not name or len(name) > 256
-                            or identity.get("id") != run_id or identity.get("head_sha") != head_sha
+                            or identity.get("id") != run_id or identity.get("head_sha") != run_head_sha
                             or identity.get("repository_id") != repo_id
                             or identity.get("head_repository_id") != head_repo_id
                             or (identity.get("run_attempt") is not None and identity.get("run_attempt") != attempt)
@@ -745,6 +809,11 @@ class GitHubService:
                     result["gaps"].append({"code": "required_artifact_missing", "artifactName": missing})
                 phase = "candidate_recheck"
                 await read_pr()
+                if dispatch and pr_number is None:
+                    checked_commit = await _actions_json(client, f"{root}/commits/{head_sha}", headers)
+                    if (checked_commit.get("sha") != head_sha
+                        or ((checked_commit.get("commit") or {}).get("tree") or {}).get("sha") != tree):
+                        raise _ActionsEvidenceGap("candidate_tree_identity_mismatch")
                 if not result["files"] and not pending:
                     result["gaps"].append({"code": "artifact_bytes_unavailable"})
                 # An unrelated pending/expired diagnostic cannot invent a new
@@ -763,7 +832,8 @@ class GitHubService:
         if result["files"]:
             identities = sorted(({key: value for key, value in item.items() if key != "payload"} for item in result["files"]),
                 key=lambda item: (item["runId"], item["runAttempt"], item.get("sourceType", "artifact"), item.get("artifactId", item.get("jobId", 0)), item["path"]))
-            result["semanticDigest"] = _actions_digest({"repository": repository, "headSha": head_sha, "files": identities})
+            result["semanticDigest"] = _actions_digest({"repository": repository, "headSha": head_sha, "files": identities,
+                **({"dispatchReceipt": dispatch} if dispatch else {})})
             result["evidenceSetDigest"] = result["semanticDigest"]
         return result
 
@@ -5187,21 +5257,26 @@ class GitHubService:
         repo: str,
         issue_number: int,
         github_token: str | None = None,
+        admitted_workflow_id: str | None = None,
     ) -> dict[str, Any]:
         """Read one issue; an unreadable issue is unknown, never absent."""
-        token, resolution_error = await self.resolve_github_token(
-            github_token,
-            repo=repo,
-            operations=ISSUE_OPERATIONS,
-        )
-        if not token:
+        if admitted_workflow_id is not None:
+            headers, resolution_error = await self._operation_headers(
+                github_token, repo=repo, admitted_workflow_id=admitted_workflow_id,
+                operation="read", action="read issue prerequisites",
+            )
+        else:
+            token, resolution_error = await self.resolve_github_token(
+                github_token, repo=repo, operations=ISSUE_OPERATIONS,
+            )
+            headers = self._github_headers(token) if token else None
+        if not headers:
             return {
                 "ok": False,
                 "reasonCode": "auth_unavailable",
                 "summary": resolution_error
                 or self._missing_auth_summary("read issues"),
             }
-        headers = self._github_headers(token)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             try:
                 response = await client.get(
@@ -5232,6 +5307,125 @@ class GitHubService:
                 "summary": "Issue read returned malformed evidence.",
             }
         return {"ok": True, "reasonCode": "read", "issue": payload}
+
+    async def read_issue_merge_closure(
+        self, *, repo: str, issue_number: int, pr_number: int, merge_sha: str,
+    ) -> dict[str, Any]:
+        """Recognize only the issue's latest closure by the confirmed PR/commit.
+
+        The presence of a closing directive or a closed label is not attribution.
+        A manual closure, superseding close, unreadable timeline or hold is not
+        repair authority. GitHub's last filtered timeline event supplies this
+        fact without a bounded history scan that could miss a later event.
+        """
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            or issue_number <= 0 or pr_number <= 0
+            or not re.fullmatch(r"[0-9a-fA-F]{40}", merge_sha)
+        ):
+            raise ValueError("Native closure reconciliation requires exact issue and merge identities")
+        token, _ = await self.resolve_github_token(repo=repo, operations=ISSUE_OPERATIONS)
+        if not token:
+            return {"ok": False, "reasonCode": "auth_unavailable"}
+        owner, name = repo.split("/", 1)
+        query = """query($owner: String!, $name: String!, $number: Int!) {
+          repository(owner: $owner, name: $name) { issue(number: $number) {
+            number repository { nameWithOwner } state stateReason viewerCanReopen
+            labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+            timelineItems(last: 1, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+              nodes { __typename ... on ClosedEvent { id stateReason closer {
+                __typename
+                ... on PullRequest { number repository { nameWithOwner } mergeCommit { oid } }
+                ... on Commit { oid repository { nameWithOwner } }
+              } } }
+            }
+          } }
+        }"""
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
+                response = await client.post(
+                    "https://api.github.com/graphql", headers=self._github_headers(token),
+                    json={"query": query, "variables": {"owner": owner, "name": name, "number": issue_number}},
+                )
+                response.raise_for_status()
+                data = response.json()
+            if data.get("errors"):
+                raise ValueError("Issue closure query returned partial data")
+            issue = data["data"]["repository"]["issue"]
+            if (
+                issue["number"] != issue_number
+                or issue["repository"]["nameWithOwner"].casefold() != repo.casefold()
+                or issue["labels"]["pageInfo"]["hasNextPage"] is not False
+            ):
+                raise ValueError("Issue identity or labels are not completely readable")
+            labels = {label["name"].strip().casefold() for label in issue["labels"]["nodes"]}
+            if (
+                "manual-only" in labels
+                or {label for label in labels if label.startswith("status:")} != {"status: code-review"}
+            ):
+                return {"ok": False, "reasonCode": "issue_held_or_lifecycle_changed"}
+            if issue["state"] == "OPEN":
+                return {"ok": True, "reasonCode": "already_open"}
+            if (
+                issue["state"] != "CLOSED" or issue["stateReason"] != "COMPLETED"
+                or issue["viewerCanReopen"] is not True
+            ):
+                return {"ok": False, "reasonCode": "independent_closure"}
+            events = issue["timelineItems"]["nodes"]
+            if len(events) != 1:
+                return {"ok": False, "reasonCode": "closure_unattributed"}
+            event = events[0]
+            if event["__typename"] != "ClosedEvent" or event["stateReason"] != "COMPLETED":
+                return {"ok": False, "reasonCode": "closure_unattributed"}
+            closer = event.get("closer") or {}
+            repository = closer.get("repository") or {}
+            exact_repository = str(repository.get("nameWithOwner") or "").casefold() == repo.casefold()
+            exact_merge = (
+                closer.get("__typename") == "PullRequest"
+                and closer.get("number") == pr_number
+                and (closer.get("mergeCommit") or {}).get("oid") == merge_sha
+            ) or (
+                closer.get("__typename") == "Commit" and closer.get("oid") == merge_sha
+            )
+            if not exact_repository or not exact_merge or not event.get("id"):
+                return {"ok": False, "reasonCode": "closure_unattributed"}
+            return {"ok": True, "reasonCode": "native_merge_closure", "closureEventId": event["id"]}
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError):
+            return {"ok": False, "reasonCode": "closure_evidence_unavailable"}
+
+    async def reopen_issue_closed_by_merge(
+        self, *, repo: str, issue_number: int, pr_number: int, merge_sha: str,
+        expected_closure_event_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Recheck attribution immediately, reopen, then reconcile uncertain effects."""
+        observed = await self.read_issue_merge_closure(
+            repo=repo, issue_number=issue_number, pr_number=pr_number, merge_sha=merge_sha,
+        )
+        if not observed.get("ok") or observed.get("reasonCode") == "already_open":
+            return observed
+        if expected_closure_event_id and observed.get("closureEventId") != expected_closure_event_id:
+            return {"ok": False, "reasonCode": "closure_changed"}
+        token, _ = await self.resolve_github_token(repo=repo, operations=ISSUE_OPERATIONS)
+        if not token:
+            return {"ok": False, "reasonCode": "auth_unavailable"}
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
+                response = await client.patch(
+                    f"https://api.github.com/repos/{repo}/issues/{issue_number}",
+                    headers=self._github_headers(token), json={"state": "open"},
+                )
+                response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {401, 403, 404, 422}:
+                return {"ok": False, "reasonCode": "reopen_denied"}
+        except httpx.TransportError:
+            pass  # A lost response is reconciled, never retried blind.
+        confirmed = await self.read_issue_merge_closure(
+            repo=repo, issue_number=issue_number, pr_number=pr_number, merge_sha=merge_sha,
+        )
+        if confirmed.get("reasonCode") == "already_open":
+            return {"ok": True, "reasonCode": "open_confirmed", "closureEventId": observed["closureEventId"]}
+        return {"ok": False, "reasonCode": "reopen_unconfirmed"}
 
     async def close_issue(
         self,

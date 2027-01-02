@@ -253,6 +253,9 @@ class RecurringWorkflowDefinition(Base):
         String(32), nullable=True
     )
     last_dispatch_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    provider_readiness_wait: Mapped[dict[str, Any] | None] = mapped_column(
+        mutable_json_dict(), nullable=True
+    )
     temporal_schedule_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
@@ -405,6 +408,11 @@ class RecurringWorkflowRun(Base):
         # This occurrence keeps its admission across run/worker replacement;
         # a registered waiter has no admission yet.
         DateTime(timezone=True), nullable=True,
+    )
+    # Exclusive dispatch intent and any accepted provider run belong to this
+    # occurrence, not the worker, Activity attempt, or model session.
+    github_dispatch_effects: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        mutable_json_dict(), nullable=True,
     )
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -5594,3 +5602,35 @@ class RepositoryConnectionAuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class OmnigentAccountIdentity(Base):
+    """A MoonMind owner for one upstream account incarnation; no role cache."""
+
+    __tablename__ = "omnigent_account_identities"
+    __table_args__ = (
+        Index(
+            "uq_omnigent_account_active_incarnation",
+            "upstream_id", "upstream_created_at", unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+            sqlite_where=text("retired_at IS NULL"),
+        ),
+    )
+
+    owner_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    upstream_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    upstream_created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removal_pending_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OmnigentOwnerAdoption(Base):
+    """Singleton receipt serializing adoption of the account-free owner."""
+
+    __tablename__ = "omnigent_owner_adoption"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    adopter_owner_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("omnigent_account_identities.owner_id")
+    )
+    adopted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("id = 1", name="ck_omnigent_adoption_singleton"),)

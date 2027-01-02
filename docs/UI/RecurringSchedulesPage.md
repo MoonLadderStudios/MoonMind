@@ -154,7 +154,7 @@ Desktop table columns:
 | Column | Contents |
 | --- | --- |
 | Schedule | Schedule name linked to detail; column filter. |
-| State | Active, Paused, or Needs attention; column filter. |
+| State | Active, Paused, Waiting for provider, or Needs attention; column filter. |
 | Provider Profile | Saved target's Provider Profile reference; column filter and server sorting. |
 | Repository | Saved repository name; column filter. |
 | Model | Saved admitted model, falling back to authored runtime model or tier. |
@@ -252,7 +252,7 @@ Header content:
 | Breadcrumb | `Schedules / {schedule name}`. |
 | Title | schedule name. |
 | Subtitle | description or compact target summary. |
-| State pill | Active, Paused, Needs attention. |
+| State pill | Active, Paused, Waiting for provider, Needs attention. |
 | Primary actions | Refresh, Edit schedule, Run now, Pause/Resume. |
 | Destructive action | Delete schedule when backend config exposes delete and authorization allows it. |
 

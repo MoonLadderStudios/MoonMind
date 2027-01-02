@@ -40,6 +40,7 @@ PRINCIPAL = "moonmind-service"
 # The shortest lifetime the endpoint allows, so the first expiry really passes.
 TOKEN_TTL_S = 60
 HOST_TOKEN_HEADER = "X-Omnigent-Host-Token"
+UNSUPPORTED_PIN = "ed93f7d4f6649f1c9f38ced8b193a37e126e2815"
 ORIGIN = {"Origin": "omnigent://internal"}
 
 
@@ -315,6 +316,19 @@ class Journey:
 
     # -- the journey -------------------------------------------------------
 
+    def confirm_unpatched_pin_refuses_registration(self) -> None:
+        """Prove the real pin lacks issuance with a valid machine principal."""
+        self.start_server()
+        self.create_principal_account()
+        machine = self.machine_token()
+        assert self.call("GET", "/v1/hosts", machine).status_code == 200
+        response = self.call(
+            "POST", "/v1/hosts", machine,
+            json={"name": "external-probe", "host_id": uuid.uuid4().hex},
+        )
+        assert response.status_code in (404, 405), response.status_code
+        report("unpatched pin refuses external host token issuance")
+
     def run(self, patched: bool) -> None:
         self.start_model()
         self.start_server()
@@ -397,6 +411,21 @@ def main() -> None:
     # Every connection here is local, whatever proxy the machine uses.
     for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
         del os.environ[name]
+    pin = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPOSITORY / "omnigent", text=True
+    ).strip()
+    if pin == UNSUPPORTED_PIN:
+        # Exercise the actual unsupported pin before preparing a patched copy.
+        # No patch is applied to the checkout and no deployment is contacted.
+        with tempfile.TemporaryDirectory(prefix="unpatched-host-token-") as directory:
+            work = Path(directory)
+            journey = Journey(work)
+            journey.source = REPOSITORY / "omnigent"
+            try:
+                journey.confirm_unpatched_pin_refuses_registration()
+            finally:
+                for name in list(journey.processes):
+                    journey.stop(name)
     with tempfile.TemporaryDirectory(prefix="host-launch-token-") as directory:
         work = Path(directory)
         patched = prepare_source(work / "omnigent")

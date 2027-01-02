@@ -87,6 +87,18 @@ class _Handoff:
             parameters=parameters,
             execution_result={"outputs": {"push_status": "no_commits"}},
         )
+        skipped = owner._issue_no_commit_skip_reason(
+            {"annotations": {"issueImplementRole": "pull-request-handoff"}},
+            {
+                "tool": {"type": "skill", "name": "github.update_issue_status"},
+                "inputs": {"mode": "finalize_after_pr_or_done"},
+            },
+            publish_mode="pr",
+        )
+        if skipped:
+            # Make the new decision observable in command history. The retained
+            # history must reach its original activity without this timer.
+            await workflow.sleep(1)
         try:
             await owner._ensure_issue_implement_pr_before_status(
                 node={"annotations": {"issueImplementRole": "code-review-handoff"}},
@@ -98,7 +110,7 @@ class _Handoff:
             disposition = "branch_required"
         return await workflow.execute_activity(
             "acceptance_identity.capture",
-            {"disposition": disposition, "publication": owner._publish_status},
+            {"disposition": disposition, "publication": owner._publish_status, "skipped": bool(skipped)},
             start_to_close_timeout=timedelta(seconds=10),
         )
 
@@ -137,7 +149,9 @@ async def test_repository_identity_pre_and_post_patch_histories_replay():
     )
     await replayer.replay_workflow(old)
     result, current = await _record()
-    assert result == {"disposition": "completion_target", "publication": "not_required"}
+    assert result == {
+        "disposition": "completion_target", "publication": "not_required", "skipped": True,
+    }
     await replayer.replay_workflow(current)
 
 

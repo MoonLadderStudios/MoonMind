@@ -356,6 +356,11 @@ async def test_jira_finalizer_uses_same_live_target_contract(
     ]
     completed = await update_jira_issue_status(inputs, jira_service_factory=Jira)
     assert completed.status == "COMPLETED", completed.outputs
+    assert completed.outputs["sideEffect"]["operation"] == "jira.transition"
+    assert completed.outputs["sideEffect"]["target"] == "EX-1"
+    unchanged = await update_jira_issue_status(inputs, jira_service_factory=Jira)
+    assert unchanged.outputs["decision"] == "already_satisfied"
+    assert "sideEffect" not in unchanged.outputs
     assert calls == ["finish"]
 
 
@@ -570,11 +575,11 @@ async def test_post_merge_activity_validates_real_merge_before_github_completion
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("observed_defect", [False, True])
+@pytest.mark.parametrize("proof", ["verified", "unverified", "omitted", "defect"])
 async def test_already_landed_no_code_result_reaches_truthful_verification(
-    candidate, pull_request, github_boundary, monkeypatch, observed_defect
+    candidate, pull_request, github_boundary, monkeypatch, proof
 ):
-    """No new commit is needed; unavailable live proof is not an observed defect."""
+    """Already-landed code needs no new commit, but completion needs all proof."""
     repo, current, report = candidate
     issue, requests = github_boundary
     squash = git(repo, "commit-tree", git(repo, "rev-parse", "HEAD^{tree}"),
@@ -586,14 +591,17 @@ async def test_already_landed_no_code_result_reaches_truthful_verification(
     current.update(portable.capture(repo, "example/repo", "release", target_mode=True))
     binding = report["validatedRefs"]["acceptance"]
     binding["completionTarget"] = current["completionTarget"]
-    binding["evidence"][1] = {
-        "requirementId": "AC-2",
-        "status": "UNVERIFIED",
-        "unverified": {
-            "reason": "Protected live integration cannot execute in this runtime.",
-            "verifiableBy": "The authorized protected-workflow runner",
-        },
-    }
+    if proof in {"unverified", "defect"}:
+        binding["evidence"][1] = {
+            "requirementId": "AC-2",
+            "status": "UNVERIFIED",
+            "unverified": {
+                "reason": "Protected live integration cannot execute in this runtime.",
+                "verifiableBy": "The authorized protected-workflow runner",
+            },
+        }
+    elif proof == "omitted":
+        binding["evidence"].pop()
     parent = run_module.MoonMindRunWorkflow()
     parent._repo = "example/repo"
     monkeypatch.setattr(run_module.workflow, "patched", lambda _: True)
@@ -602,7 +610,7 @@ async def test_already_landed_no_code_result_reaches_truthful_verification(
     assert parent._has_no_commit_publish_evidence()
     # A no-code transport outcome or an agent's advisory booleans is not proof.
     assert parent._target_acceptance_evidence() is None
-    if observed_defect:
+    if proof == "defect":
         failed = await asyncio.to_thread(
             subprocess.run,
             [sys.executable, "-c", "import app; assert app.value() == 0"],
@@ -613,8 +621,11 @@ async def test_already_landed_no_code_result_reaches_truthful_verification(
         report.update(verdict="ADDITIONAL_WORK_NEEDED", recommendedNextAction="stop")
     gate = parent._moonspec_verify_gate_result(report)
     parent._publish_context["moonSpecGate"] = gate.to_payload()
-    assert (gate.verdict == "FULLY_IMPLEMENTED") is (not observed_defect)
-    assert (parent._target_acceptance_evidence() is not None) is (not observed_defect)
+    # An explicitly Unverified row is truthful delivery evidence, not a
+    # discovered implementation defect. The advisory verdict in this legacy
+    # fixture cannot supply target acceptance when a required row is omitted.
+    assert (gate.verdict == "FULLY_IMPLEMENTED") is (proof != "defect")
+    assert (parent._target_acceptance_evidence() is not None) is (proof in {"verified", "unverified"})
     store = ArtifactStore({"current-verification": report})
     result = await update_github_issue_status(
         {
@@ -629,9 +640,14 @@ async def test_already_landed_no_code_result_reaches_truthful_verification(
         },
         {"temporal_artifact_service": store},
     )
-    assert result.status == ("FAILED" if observed_defect else "COMPLETED")
-    assert issue["state"] == ("open" if observed_defect else "closed")
-    assert requests.count(("PATCH", "/repos/example/repo/issues/1")) == (0 if observed_defect else 1)
+    assert result.status == ("COMPLETED" if proof == "verified" else "FAILED")
+    assert issue["state"] == ("closed" if proof == "verified" else "open")
+    assert requests.count(("PATCH", "/repos/example/repo/issues/1")) == (1 if proof == "verified" else 0)
+    if proof != "verified":
+        assert not any(method != "GET" for method, _ in requests)
+    if proof == "unverified":
+        assert result.outputs["decision"] == "blocked"
+        assert "Unverified acceptance criteria remain: AC-2" in result.outputs["remainingEvidence"]
+        assert binding["evidence"][1]["status"] == "UNVERIFIED"
     assert git(repo, "rev-parse", "HEAD") == before
     assert git(repo, "status", "--porcelain") == ""
-    assert binding["evidence"][1]["status"] == "UNVERIFIED"

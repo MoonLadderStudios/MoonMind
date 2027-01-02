@@ -584,6 +584,7 @@ async def _runtime_no_work(
     undispatched_agents=frozenset(),
     runtimeless_agents=frozenset(),
     compare_verdicts=None,
+    accepted_head=None,
 ):
     from moonmind.omnigent.runtime_bindings import DbRuntimeBindingStore
 
@@ -649,6 +650,11 @@ async def _runtime_no_work(
             or not base
         ):
             raise ValueError("saved_work_requires_recovery")
+        if accepted_head and head == accepted_head:
+            # The exact same clean checkpoint is already preserved by the PR
+            # which the caller verified through the admitted repository reader.
+            checkpoints.append(saved["checkpointRef"])
+            continue
         verdict_key = f"{_repository_identity(receipt.repository)}:{head}...{base}"
         known = (compare_verdicts or {}).get(verdict_key)
         if not isinstance(known, dict):
@@ -719,6 +725,198 @@ async def _runtime_no_work(
         if uncovered - undispatched_agents - runtimeless_agents:
             raise ValueError("saved_work_requires_recovery")
     return checkpoints
+
+
+async def _read_accepted_review_candidate(receipt, publication, service):
+    """Validate the durable candidate against current admitted GitHub facts."""
+    from moonmind.workflows.temporal.publication_recovery import pull_request_matches_candidate
+    from moonmind.workflows.temporal.story_output_tools import _read_bound_issue_pull_request
+
+    if (
+        publication.get("repository") != receipt.repository
+        or publication.get("issueNumber") != receipt.issue_number
+        or publication.get("attemptId") != receipt.attempt_id
+        or (receipt.finalization_json or {}).get("publication_gate") != publication
+    ):
+        raise ValueError("publication_review_evidence_incomplete")
+    from moonmind.workflows.temporal.artifacts import (
+        TemporalArtifactUnavailableError, TemporalArtifactError,
+    )
+    try:
+        pr, reason = await _read_bound_issue_pull_request(
+            service, repository=receipt.repository, url=publication["prUrl"],
+            issue_ref=f"{receipt.repository}#{receipt.issue_number}",
+            head_sha=publication["headSha"], branch=publication["branch"],
+            admitted_workflow_id=receipt.owner.split("/", 1)[1],
+            propagate_read_errors=True,
+        )
+    except TemporalArtifactUnavailableError as exc:
+        raise ValueError(f"publication_review_{exc.code}: {exc.operation}") from None
+    except TemporalArtifactError:
+        raise ValueError("publication_review_artifact_rejected") from None
+    except httpx.HTTPStatusError as exc:
+        raise ValueError(f"publication_review_github_http_{exc.response.status_code}") from None
+    except (httpx.TransportError, ValueError):
+        raise ValueError("publication_review_candidate_unavailable") from None
+    if reason:
+        raise ValueError("publication_review_candidate_unavailable")
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    if (
+        pr.get("state") != "open" or pr.get("merged") is True
+        or pr.get("draft") is not False
+        or str(pr.get("number")) != publication["prUrl"].rsplit("/", 1)[-1]
+        or not pull_request_matches_candidate(
+            expected_head_ref=publication["branch"],
+            expected_base_ref=publication["baseBranch"],
+            expected_head_sha=publication["headSha"],
+            observed_head_ref=head.get("ref"), observed_base_ref=base.get("ref"),
+            observed_head_sha=head.get("sha"), observed_url=publication["prUrl"],
+        )
+    ):
+        raise ValueError("publication_review_candidate_changed")
+
+
+async def _reconcile_accepted_review(store, receipt, publication, service):
+    """Resume only the closed owner's exact review handoff, never agent work."""
+    from dataclasses import replace
+    from moonmind.workflows.temporal.github_issue_attempts import render_attempt_comment
+    from moonmind.workflows.temporal.github_issue_lifecycle import (
+        STATUS_CODE_REVIEW, STATUS_IN_PROGRESS, interpret_issue,
+    )
+    from moonmind.workflows.temporal.issue_claim_store import (
+        publish_claim_comment, read_claim_comments, reconcile_claim_comment,
+    )
+
+    async def observe(current):
+        actor = await service.issue_claim_actor(repo=current.repository)
+        if not actor.get("ok") or actor.get("actorId") != current.actor_id:
+            raise ValueError("publication_review_actor_unavailable")
+        comments = await read_claim_comments(service, current.repository, current.issue_number)
+        comment_id = inspect_claim_comments(current, comments)
+        if not comment_id or not comment_id.isdigit():
+            raise ValueError("claim_evidence_conflict")
+        # Even a retired later attempt can have published competing work.
+        for item in comments:
+            parsed = parse_attempt_comment(item.get("body"))
+            if parsed.status == "no_marker" or parsed.attempt_id == current.attempt_id:
+                continue
+            identifier = str(item.get("id") or "")
+            if not identifier.isdigit() or int(identifier) > int(comment_id):
+                raise ValueError("publication_review_successor_observed")
+            if parsed.handoff and parsed.handoff.operator_hold:
+                raise ValueError("publication_review_hold")
+        issue = await service.get_issue(repo=current.repository, issue_number=current.issue_number)
+        if not issue.get("ok") or not isinstance(issue.get("issue"), dict):
+            raise ValueError("publication_review_issue_unavailable")
+        payload = issue["issue"]
+        labels = {
+            str(item.get("name") if isinstance(item, dict) else item).casefold()
+            for item in payload.get("labels", [])
+        }
+        settled = interpret_issue(payload)
+        if "manual-only" in labels or settled.github_state != "open":
+            raise ValueError("publication_review_hold")
+        mixed = labels & {STATUS_CODE_REVIEW, STATUS_IN_PROGRESS} == {
+            STATUS_CODE_REVIEW, STATUS_IN_PROGRESS
+        }
+        intent = (current.finalization_json or {}).get("publication_label_intent")
+        if settled.settled not in {"available", "in_progress", "code_review"} and not (
+            mixed and settled.canonical_present == {STATUS_CODE_REVIEW, STATUS_IN_PROGRESS}
+            and not settled.unknown_status_labels and not settled.done_present
+            and intent == publication
+        ):
+            raise ValueError("publication_review_ambiguous_status")
+        return labels
+
+    handoff = parse_attempt_comment(receipt.comment_body).handoff
+    terminal_intent = ((receipt.finalization_json or {}).get("intent") or {}).get("executionEvent")
+    if handoff is None or handoff.operator_hold or terminal_intent in {"blocked", "cancelled", "canceled"}:
+        raise ValueError("publication_review_hold")
+    if handoff.pr_url and handoff.pr_url != publication["prUrl"]:
+        raise ValueError("publication_review_candidate_changed")
+    await observe(receipt)
+    await _read_accepted_review_candidate(receipt, publication, service)
+    if receipt.pending_comment_body:
+        pending = parse_attempt_comment(receipt.pending_comment_body).handoff
+        # Renewal may have lost its acknowledgement while publication was
+        # being recorded. Permit only the exact pending lease-only change to
+        # this same confirmed handoff, never another lifecycle/PR intent.
+        lease_only = pending is not None and bool(pending.lease_expires_at) and (
+            replace(pending, lease_renewed_at=handoff.lease_renewed_at,
+                    lease_expires_at=handoff.lease_expires_at) == handoff
+        )
+        if not lease_only and (
+            pending is None or pending.pr_url != publication["prUrl"]
+            or pending.pr_head != publication["headSha"]
+            or pending.pr_base != publication["baseBranch"]
+            or pending.activity != "awaiting-review" or pending.operator_hold
+        ):
+            raise ValueError("publication_review_pending_conflict")
+        wanted = receipt.pending_comment_body
+        receipt = await reconcile_claim_comment(store, receipt, service)
+        if receipt.pending_comment_body:
+            await publish_claim_comment(store, receipt, service, wanted)
+        receipt = await store.get(receipt.owner)
+        handoff = parse_attempt_comment(receipt.comment_body).handoff
+    # Confirm the existing accepted candidate on this very same attempt.
+    gap = (receipt.finalization_json or {}).get("publication_gap") or {}
+    if gap and (gap.get("prUrl"), gap.get("headSha")) != (publication["prUrl"], publication["headSha"]):
+        raise ValueError("publication_review_gap_conflict")
+    remaining = tuple(dict.fromkeys((*handoff.remaining_requirements, *(gap.get("remainingRequirements") or ()))))[:20]
+    wanted = render_attempt_comment(replace(
+        handoff, activity="awaiting-review", outcome="implemented",
+        next_action="verify" if remaining else "continue_review", pending_disposition="to_code_review",
+        remaining_requirements=remaining,
+        verification_summary=gap.get("verificationSummary") or handoff.verification_summary,
+        pr_url=publication["prUrl"], pr_head=publication["headSha"],
+        pr_base=publication["baseBranch"], saved_branch="", saved_sha="",
+        writers_stopped=True,
+    ))
+    if receipt.comment_body != wanted:
+        await publish_claim_comment(store, receipt, service, wanted)
+        receipt = await store.get(receipt.owner)
+    labels = await observe(receipt)
+    await _read_accepted_review_candidate(receipt, publication, service)
+    if STATUS_CODE_REVIEW not in labels:
+        ready = await service.check_issue_label_readiness(
+            repo=receipt.repository, issue_number=receipt.issue_number,
+            required_labels=[STATUS_CODE_REVIEW],
+        )
+        if not ready.get("ready"):
+            raise ValueError("publication_review_label_unavailable")
+        await store.record_finalization(receipt.owner, "publication_label_intent", publication)
+        added = await service.add_issue_labels(
+            repo=receipt.repository, issue_number=receipt.issue_number, labels=[STATUS_CODE_REVIEW]
+        )
+        if not added.get("ok"):
+            raise ValueError("publication_review_label_pending")
+    receipt = await store.get(receipt.owner)
+    labels = await observe(receipt)
+    if STATUS_CODE_REVIEW not in labels:
+        raise ValueError("publication_review_label_pending")
+    if STATUS_IN_PROGRESS in labels:
+        removed = await service.remove_issue_label(
+            repo=receipt.repository, issue_number=receipt.issue_number, label=STATUS_IN_PROGRESS
+        )
+        if not removed.get("ok"):
+            raise ValueError("publication_review_label_pending")
+    labels = await observe(receipt)
+    if STATUS_CODE_REVIEW not in labels or STATUS_IN_PROGRESS in labels:
+        raise ValueError("publication_review_label_pending")
+    if receipt.project_binding_json:
+        from moonmind.workflows.temporal.github_project import sync_claim_project
+
+        await sync_claim_project(
+            store, receipt, service, lifecycle_result={
+                "lifecycleSettled": "code_review", "mutationOutcome": "applied",
+                "attemptHandoff": {
+                    "prUrl": publication["prUrl"], "prHead": publication["headSha"],
+                    "prBase": publication["baseBranch"],
+                },
+            },
+        )
+    await store.record_finalization(receipt.owner, "publication_review", publication)
+    await store.end_ownership(receipt.owner, receipt.attempt_id, reason="publication_review_confirmed")
 
 
 async def _merged_partial_preservation(receipt, handoff, service):
@@ -889,6 +1087,20 @@ async def reconcile_local_claims(
                 if capacity_backoff:
                     agents = []
                 claim_service = service or GitHubService(claim_owner=receipt.owner)
+                receipts_json = receipt.finalization_json or {}
+                publication = receipts_json.get("publication")
+                if publication and not receipts_json.get("publication_review"):
+                    await _read_accepted_review_candidate(receipt, publication, claim_service)
+                    await _runtime_no_work(
+                        store, agents, receipt, claim_service,
+                        undispatched_agents=undispatched_agents,
+                        runtimeless_agents=runtimeless_agents,
+                        compare_verdicts=state.setdefault("compareVerdicts", {}),
+                        accepted_head=publication["headSha"],
+                    )
+                    await _reconcile_accepted_review(store, receipt, publication, claim_service)
+                    result.update(ownershipEnded=True, reasonCode="publication_review_confirmed")
+                    continue
                 checkpoints = await _runtime_no_work(
                     store,
                     agents,

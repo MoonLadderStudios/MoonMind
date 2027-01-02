@@ -255,6 +255,8 @@ from moonmind.workflows.skills.approval_policy import (
 )
 from moonmind.workflows.skills.tool_plan_contracts import parse_plan_definition
 from moonmind.workflows.skills.tool_definitions import (
+    GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME,
+    JIRA_UPDATE_ISSUE_STATUS_TOOL_NAME,
     validate_machine_tool_authority,
     validate_tool_dispatch_authority,
 )
@@ -310,6 +312,8 @@ from moonmind.workflows.temporal.publish_auto_evidence import (
 )
 from moonmind.workflows.executions.execution_contract import (
     validate_workflow_runtime_targets,
+    workflow_payload_from_parameters,
+    workflow_requires_agent,
 )
 from moonmind.workflows.temporal.recovery_decision import validate_recovery_contract
 from moonmind.workflows.temporal.recovery_manifest import (
@@ -636,6 +640,7 @@ NATIVE_PR_CREATE_PAYLOAD_PATCH = "native-pr-create-payload-v1"
 RUN_UNVERIFIED_PR_DISCLOSURE_PATCH = "run-unverified-pr-disclosure-v1"
 RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH = "run-unverified-pr-head-binding-v1"
 RUN_UNVERIFIED_PR_COMMENT_PATCH = "run-unverified-pr-comment-disclosure-v1"
+RUN_ISSUE_PR_REMAINING_REQUIREMENTS_PATCH = "run-issue-pr-remaining-requirements-v1"
 NATIVE_PR_BRANCH_DEFAULTS_PATCH = "native-pr-branch-defaults-v1"
 NATIVE_PR_PUSH_STATUS_GATE_PATCH = "native-pr-push-status-gate-v1"
 NATIVE_PR_LEASE_CONFLICT_GATE_PATCH = "native-pr-lease-conflict-gate-v1"
@@ -1275,6 +1280,8 @@ RUN_RETIRED_DOC_RECONCILIATION_SKIP_PATCH = "run-retired-doc-reconciliation-skip
 # initial assessment has that verdict (the one verification pass an issue
 # assessed as already implemented gets when optional verification is off).
 RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH = "run-assessment-gated-step-skip-v1"
+# Older histories launched both write agents even for already-landed issues.
+RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH = "run-verified-issue-no-commit-v1"
 # An issue-implementation PR handoff may restore a candidate that was already
 # pushed by the implementation stage. ``no_commits`` at that later sandbox is
 # not authority to skip the PR: it only says the restored head needs no second
@@ -5845,6 +5852,104 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             f"{required}, and the assessment recorded {recorded or 'no verdict'}."
         )
 
+    def _issue_no_commit_skip_reason(
+        self, node: Mapping[str, Any], successor: Mapping[str, Any], *, publish_mode: str
+    ) -> str | None:
+        """Route an already-implemented issue through verification and live readback."""
+        inputs = self._node_inputs_mapping(node)
+        role = self._issue_implement_handoff_role(node)
+        # Retire this fallback when saved schedules all carry the explicit role.
+        source = inputs.get("source")
+        skill = inputs.get("skill")
+        if (
+            not role
+            and isinstance(source, Mapping)
+            and source.get("kind") == "preset-derived"
+            and source.get("presetSlug") == "issue-implement-work-pr"
+            and inputs.get("repositoryOperation") == "write"
+            and isinstance(skill, Mapping)
+            and skill.get("id") == "auto"
+        ):
+            role = "issue-implementation"
+        if (
+            role == "issue-implementation"
+            and self._assessment_context.get("assessmentVerdict") == "FULLY_IMPLEMENTED"
+            and self._assessment_context.get("assessmentArtifactRef")
+            and not self._publish_context.get("moonSpecGate")
+            and not self._pull_request_created()
+            and not self._recovery_failed_step_id
+            and self._is_moonspec_verify_step(
+                tool_name=(self._plan_node_tool_mapping(successor) or {}).get("name", ""),
+                node_inputs=self._node_inputs_mapping(successor),
+            )
+            and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
+        ):
+            return "Skipped implementation after FULLY_IMPLEMENTED assessment. Verifying the target."
+        if (
+            role == "pull-request-handoff"
+            and publish_mode == "pr"
+            and self._issue_status_finalizer(successor)
+            and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
+        ):
+            self._publish_context["acceptanceRepositoryAliases"] = True
+            if self._issue_already_on_target():
+                return "Skipped PR creation. Verification matched the completion target."
+        return None
+
+    def _issue_status_finalizer(self, node: Mapping[str, Any]) -> bool:
+        tool = self._plan_node_tool_mapping(node) or {}
+        return (
+            tool.get("type") == "skill"
+            and tool.get("name") in {
+                GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME,
+                JIRA_UPDATE_ISSUE_STATUS_TOOL_NAME,
+            }
+            and self._node_inputs_mapping(node).get("mode") == "finalize_after_pr_or_done"
+        )
+
+    def _issue_already_on_target(self) -> bool:
+        return (
+            self._publish_status not in {"published", "failed"}
+            and not self._publish_context.get("publicationBlockedBy")
+            and self._publish_context.get("commitCount") in (None, 0, "0")
+            and self._accepted_published_head() is None
+            and not self._pull_request_created()
+            and self._target_acceptance_evidence() is not None
+        )
+
+    def _record_issue_target_completion(
+        self, tool_name: str, outputs: Mapping[str, Any], parameters: Mapping[str, Any]
+    ) -> None:
+        """Only the trusted finalizer can confirm the live target and tracker."""
+        if tool_name == GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME:
+            effect = outputs.get("sideEffect")
+            confirmed = (
+                outputs.get("confirmedState") == "closed"
+                and isinstance(effect, Mapping)
+                and effect.get("operation") == "github.issue.close"
+            )
+        else:
+            # The Jira tool matches the configured status against Jira's
+            # display name and distinguishes an unconfirmed transition.
+            status = outputs.get("confirmedStatus")
+            confirmed = (
+                outputs.get("targetStatus") == "Done"
+                and outputs.get("decision") in {"transitioned", "already_satisfied"}
+                and isinstance(status, Mapping)
+                and bool(status.get("name"))
+            )
+        if not confirmed:
+            self._publish_status = "failed"
+            self._publish_reason = self._coerce_text(
+                outputs.get("summary"), max_chars=700
+            ) or "Issue completion could not be confirmed."
+            return
+        self._record_no_commit_publish_evidence({"repositoryUnchanged": True})
+        self._publish_status = "not_required"
+        self._publish_reason = "The issue was verified complete on the target. No commit was needed."
+        if self._merge_automation_requested(parameters):
+            self._publish_context["mergeAutomationStatus"] = "not_applicable"
+
     def _issue_implement_pr_required(self) -> bool:
         verdict = str(
             self._assessment_context.get("assessmentVerdict")
@@ -5993,7 +6098,14 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             if issue_ref not in title:
                 title = f"{title.rstrip()} ({issue_ref})"
             reference = f"Closes {issue_ref}"
-            if (
+            trusted_issue = self._mapping_value(self._trusted_issue_context or {}, "issue")
+            # Be conservative at publication: a completion declaration, even
+            # one currently satisfied, belongs to the fresh closure check.
+            completion_declared = (
+                "completion depends on" in str(trusted_issue.get("body") or "").casefold()
+                and self._workflow_patch_enabled("run-completion-prerequisite-reference-v1")
+            )
+            if completion_declared or (
                 "<!-- moonmind:unverified:start -->" in body
                 and self._workflow_patch_enabled("run-unverified-issue-reference-v1")
             ):
@@ -12557,11 +12669,23 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                     isinstance(parameters.get("omnigentExecutionPlan"), Mapping)
                     or (parameters.get("assessmentScope") is not None and
                         workflow.patched("run-recurring-assessment-authority-v1"))
+                    or (workflow.patched("run-scheduled-provider-readiness-v1")
+                        and workflow_requires_agent(workflow_payload_from_parameters(parameters), parameters))
                 )
                 and temporal_scheduled_start_time(workflow.info()) is not None
                 and workflow.patched(RUN_SCHEDULED_OCCURRENCE_PLAN_ADMISSION_PATCH)
             ):
-                await self._admit_scheduled_occurrence_plan(parameters)
+                deferred = await self._admit_scheduled_occurrence_plan(parameters)
+                if deferred is not None:
+                    self._publish_context["objectiveOutcome"] = "idle"
+                    self._finish_summary = {"publishContext": dict(self._publish_context), "scheduleDisposition": deferred}
+                    message = f"Scheduled occurrence deferred: {deferred}."
+                    self._close_status = CLOSE_STATUS_COMPLETED
+                    self._set_state(STATE_COMPLETED, summary=message)
+                    await self._record_terminal_state(
+                        state=STATE_COMPLETED, close_status=CLOSE_STATUS_COMPLETED, summary=message
+                    )
+                    return {"status": "deferred", "message": message}
             if self._workflow_patch_enabled("run-recurring-implementation-admission-v1"):
                 await self._await_recurring_implementation_admission(parameters)
             resolved_plan_ref = await self._run_planning_stage(
@@ -13007,7 +13131,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
 
     async def _admit_scheduled_occurrence_plan(
         self, parameters: dict[str, Any]
-    ) -> None:
+    ) -> str | None:
         """Bind a fresh schedule occurrence to the installed Omnigent runtime.
 
         The schedule action carries the plan compiled when the schedule was
@@ -13021,17 +13145,23 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
             "omnigent.admit_scheduled_occurrence_plan"
         )
+        gate_enabled = workflow.patched("run-scheduled-provider-readiness-v1")
+        scheduled_for = temporal_scheduled_start_time(workflow.info())
         admitted = await workflow.execute_activity(
             "omnigent.admit_scheduled_occurrence_plan",
             {
                 "workflowId": workflow.info().workflow_id,
                 "initialParameters": parameters,
+                **({"scheduledFor": scheduled_for.isoformat()} if gate_enabled and scheduled_for else {}),
             },
             **self._execute_kwargs_for_route(route),
         )
+        if gate_enabled and isinstance(admitted, Mapping) and admitted.get("disposition") == "deferred":
+            return str(admitted.get("reason") or "observation_unavailable")
         self._adopt_admitted_execution_plan(
             parameters, admitted, subject="Scheduled occurrence"
         )
+        return None
 
     async def _admit_step_successor_plan(
         self, parameters: dict[str, Any], *, logical_step_id: str
@@ -13639,6 +13769,22 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._update_memo()
         return resolved_plan_ref
 
+    @staticmethod
+    def _is_admitted_native_github_dispatch(parameters: Mapping[str, Any]) -> bool:
+        task = parameters.get("workflow") or parameters.get("task") or {}
+        steps = task.get("steps") if isinstance(task, Mapping) else None
+        if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], Mapping):
+            return False
+        tool = steps[0].get("tool")
+        admissions = parameters.get("repositoryToolAdmissions")
+        return bool(
+            steps[0].get("type") == "tool" and isinstance(tool, Mapping)
+            and (tool.get("id") or tool.get("name")) == "github.dispatch_workflow"
+            and isinstance(admissions, list) and len(admissions) == 1
+            and isinstance(admissions[0], Mapping)
+            and admissions[0].get("tool") == "github.dispatch_workflow"
+        )
+
     async def _fetch_profile_snapshots(self) -> None:
         """Best-effort fetch of provider profile snapshots for all managed runtimes.
 
@@ -13914,7 +14060,12 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         # Fetch provider profile snapshots so that _build_agent_execution_request
         # can validate plan node profile refs against known profiles.
         if workflow.patched(RUN_FETCH_PROFILE_SNAPSHOTS_PATCH):
-            await self._fetch_profile_snapshots()
+            # The static, admitted native dispatch Tool has no provider-account
+            # work. Avoid even the best-effort profile list activity: a down
+            # model/provider plane must not delay a scheduled HTTP effect.
+            native_dispatch = self._is_admitted_native_github_dispatch(parameters)
+            if not (native_dispatch and workflow.patched("run-native-github-dispatch-no-profile-snapshots-v1")):
+                await self._fetch_profile_snapshots()
 
         # MM-880: compile + persist the versioned ResiliencePolicy envelope
         # before any step executes, so every step execution can be traced to the
@@ -14021,6 +14172,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             RUN_PLAN_ROUTED_MOONSPEC_REMEDIATION_PATCH
         )
         previous_step_outputs: Mapping[str, Any] = {}
+        issue_finalized_on_target = False
         execution_result: Any = None
         # MoonLadderStudios/MoonMind#973: recorded COMPLETED results by node
         # for deterministic ``ref.node`` resolution. Seeded from preserved
@@ -14090,9 +14242,13 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._update_memo()
                 continue
             skip_reason = self._assessment_gated_step_skip_reason(node)
-            # Only plans carrying the annotation consult the patch, so other
-            # histories record no marker.
-            if skip_reason and workflow.patched(RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH):
+            if skip_reason and not workflow.patched(RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH):
+                skip_reason = None
+            if not skip_reason and tool_type == "agent_runtime" and index < len(ordered_nodes):
+                skip_reason = self._issue_no_commit_skip_reason(
+                    node, ordered_nodes[index], publish_mode=publish_mode,
+                )
+            if skip_reason:
                 self._mark_step_terminal(
                     node_id,
                     status="skipped",
@@ -14136,6 +14292,20 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         "pull_request_url": native_pr_url,
                         "publishContext": dict(self._publish_context),
                     }
+                    if self._workflow_patch_enabled(
+                        RUN_ISSUE_PR_REMAINING_REQUIREMENTS_PATCH
+                    ):
+                        previous_step_outputs.update(
+                            self._issue_pr_remaining_requirements(native_pr_url)
+                        )
+            # The status Activity validates the live target before mutation.
+            # Evidence can expire while a successful receipt is in flight.
+            finalizing_on_target = (
+                publish_mode == "pr"
+                and self._issue_status_finalizer(node)
+                and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
+                and self._issue_already_on_target()
+            )
             handoff_block_reason = self._jira_orchestrate_external_handoff_block_reason(
                 node
             )
@@ -15164,14 +15334,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             else None
                         )
                         try:
-                            execution_result = await workflow.execute_activity(
-                                route.activity_type,
-                                execute_payload,
-                                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-                                **self._execute_kwargs_for_route(
-                                    route,
-                                    max_attempts_override=max_attempts_override,
-                                ),
+                            execution_result = await self._execute_issue_search_with_storage_gate(
+                                tool_name, route, execute_payload, max_attempts_override
                             )
                             execution_result = (
                                 await self._wait_for_issue_search_capacity(
@@ -16246,9 +16410,26 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 state_checkpoint_ref=self._step_checkpoint_refs.get(node_id),
             )
             self._refresh_step_readiness(updated_at=workflow.now())
+            # A read-only issue assessment or verifier can cite an old PR as
+            # evidence. Neither its prose nor its diagnostics publish a PR.
+            read_only_issue_check = (
+                tool_type == "agent_runtime"
+                and node_inputs.get("repositoryOperation") == "read"
+                and (
+                    self._issue_implement_handoff_role(node) == "initial-assessment"
+                    or (
+                        bool(self._assessment_context.get("assessmentArtifactRef"))
+                        and self._is_moonspec_verify_step(
+                            tool_name=tool_name, node_inputs=node_inputs,
+                        )
+                    )
+                )
+                and workflow.patched(RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH)
+            )
             self._record_execution_context(
                 node_id=node_id,
                 execution_result=execution_result,
+                discover_pr=not read_only_issue_check,
             )
             if self._gated_continuation_request and workflow.patched(
                 RUN_GATED_STEP_CONTINUATION_PATCH
@@ -16381,6 +16562,15 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                         parameters=parameters,
                         execution_result=execution_result,
                     )
+                    if (
+                        finalizing_on_target
+                        and result_status == "COMPLETED"
+                        and self._publish_status != "failed"
+                    ):
+                        self._record_issue_target_completion(
+                            tool_name, outputs or {}, parameters,
+                        )
+                        issue_finalized_on_target = True
                 except Exception as exc:
                     if self._is_run_cancellation(exc) or not workflow.patched(
                         RUN_DURABLE_FINALIZATION_OUTCOME_PATCH
@@ -16913,7 +17103,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                             "no PR output required"
                         )
                         self._publish_context["storyOutputMode"] = story_output_mode
-            if require_pull_request_url and pull_request_url is None:
+            if require_pull_request_url and pull_request_url is None and not read_only_issue_check:
                 pull_request_url = self._extract_pull_request_url(execution_result)
 
                 # If still not found, check the diagnostics artifact if present
@@ -16952,6 +17142,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             require_pull_request_url = self._authoritative_pr_requirement(
                 publish_mode=publish_mode,
                 pr_publish_optional=pr_publish_optional,
+                issue_finalized_on_target=issue_finalized_on_target,
             )
             pull_request_url = pull_request_url or self._coerce_text(
                 self._publish_context.get("pullRequestUrl"),
@@ -17208,9 +17399,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_reason = "published pull request"
             self._publish_context["pullRequestUrl"] = pull_request_url
             await self._sync_pr_unverified_criteria(pull_request_url)
-        await self._complete_already_implemented_jira_if_needed(
-            parameters=parameters,
-        )
+        if not issue_finalized_on_target:
+            await self._complete_already_implemented_jira_if_needed(
+                parameters=parameters,
+            )
         if self._plan_blocked_message:
             self._summary = self._plan_blocked_message
         elif self._publish_context.get("objectiveOutcome") != "idle":
@@ -18312,6 +18504,55 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             # A later attempt that selected an issue supersedes the explanation.
             self._publish_context.pop("issueSearch", None)
 
+    async def _execute_issue_search_with_storage_gate(
+        self, tool_name: str, route: Any, execute_payload: Mapping[str, Any],
+        max_attempts_override: int | None,
+    ) -> Any:
+        invocation = execute_payload.get("invocation_payload")
+        inputs = invocation.get("inputs") if isinstance(invocation, Mapping) else None
+        context = execute_payload.get("context")
+        existing_claim_keys = ("issue", "issueNumber", "issue_number", "attemptId",
+                               "attempt_id", "issue_claim_receipt")
+        if (
+            tool_name == "github.load_issue_preset_brief"
+            and isinstance(inputs, Mapping)
+            and "issueSearch" in inputs
+            and not any(inputs.get(key) for key in existing_claim_keys)
+            and not (isinstance(context, Mapping) and
+                     any(context.get(key) for key in existing_claim_keys))
+            and workflow.patched("run-preclaim-storage-pressure-v1")
+        ):
+            storage_route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                "agent_runtime.storage_pressure"
+            )
+            try:
+                evidence = await workflow.execute_activity(
+                    storage_route.activity_type, {},
+                    **self._execute_kwargs_for_route(storage_route),
+                )
+            except Exception as exc:
+                if self._is_run_cancellation(exc):
+                    raise
+                evidence = {"critical": True, "reasonCode": "storage_observation_unavailable"}
+            if not isinstance(evidence, Mapping) or evidence.get("critical") is not False:
+                return {
+                    "status": "COMPLETED",
+                    "completion_disposition": "idle",
+                    "outputs": {
+                        "reasonCode": "local_storage_pressure",
+                        "disposition": "idle",
+                        "summary": "Waiting for local disk headroom. No issue was claimed.",
+                        "capacityEvidence": {"storagePressure": evidence},
+                    },
+                }
+        return await workflow.execute_activity(
+            route.activity_type, execute_payload,
+            cancellation_type=ActivityCancellationType.TRY_CANCEL,
+            **self._execute_kwargs_for_route(
+                route, max_attempts_override=max_attempts_override,
+            ),
+        )
+
     async def _wait_for_issue_search_capacity(
         self,
         *,
@@ -18362,7 +18603,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._activity_result_status(result) == "COMPLETED"
                 and self._get_from_result(result, "completion_disposition") == "idle"
                 and isinstance(outputs, Mapping)
-                and outputs.get("reasonCode") == "local_capacity_unavailable"
+                and outputs.get("reasonCode") in {"local_capacity_unavailable", "local_storage_pressure"}
                 and not any(
                     outputs.get(key)
                     for key in (
@@ -18393,8 +18634,17 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         current_result = execution_result
         while capacity_deferred(current_result):
             remaining = deadline - workflow.now()
+            current_outputs = self._get_from_result(current_result, "outputs")
+            storage_wait = current_outputs.get("reasonCode") == "local_storage_pressure"
             if remaining <= timedelta():
-                outputs = dict(self._get_from_result(current_result, "outputs"))
+                if storage_wait:
+                    # There is no claimed issue to fail or charge a retry to.
+                    # A later recurring occurrence can recheck the same search.
+                    wait_context["exhausted"] = True
+                    self._waiting_reason = None
+                    self._set_state(STATE_EXECUTING, summary=current_outputs["summary"])
+                    return current_result
+                outputs = dict(current_outputs)
                 summary = (
                     "Issue search could not start within the 30-minute capacity wait "
                     "budget. No issue was selected or claimed."
@@ -18408,8 +18658,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 self._update_search_attributes()
                 self._update_memo()
                 return {"status": "FAILED", "outputs": outputs}
-            self._waiting_reason = "provider_profile_slot"
+            self._waiting_reason = "host_capacity" if storage_wait else "provider_profile_slot"
             summary = (
+                current_outputs["summary"] if storage_wait else
                 "Waiting for the selected provider profile's capacity before "
                 "selecting an issue. No issue has been claimed."
             )
@@ -18436,14 +18687,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 f"{execute_payload['idempotency_key']}"
                 f"_capacity_recheck_{wait_context['retryCount']}"
             )
-            current_result = await workflow.execute_activity(
-                route.activity_type,
-                retry_payload,
-                cancellation_type=ActivityCancellationType.TRY_CANCEL,
-                **self._execute_kwargs_for_route(
-                    route,
-                    max_attempts_override=max_attempts_override,
-                ),
+            current_result = await self._execute_issue_search_with_storage_gate(
+                tool_name, route, retry_payload, max_attempts_override,
             )
             outputs = self._get_from_result(current_result, "outputs")
             if isinstance(outputs, Mapping) and outputs.get("capacityEvidence"):
@@ -19849,6 +20094,46 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         except (TypeError, ValueError):
             return None
 
+    def _issue_pr_remaining_requirements(self, pull_request_url: str) -> dict[str, Any]:
+        """Carry the verified PR disclosure into its durable issue handoff.
+
+        Called only after the PR disclosure synchronization returned successfully.
+        Missing or historical unbound reports are not evidence of clearance.
+        """
+        if not (
+            self._workflow_patch_enabled(RUN_UNVERIFIED_PR_DISCLOSURE_PATCH)
+            and self._workflow_patch_enabled(RUN_UNVERIFIED_PR_HEAD_BINDING_PATCH)
+        ):
+            return {}
+        rows = self._moonspec_disclosure_rows()
+        if not rows:
+            return {}
+        gate = self._publish_context["moonSpecGate"]
+        revision = gate["validatedRefs"]["acceptance"]["subject"]["revision"]
+        if not isinstance(revision, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{40}", revision
+        ):
+            return {}
+        requirements = [
+            self._sanitize_operator_summary(
+                f"{row.requirement_id}: {row.unverified.reason} "
+                f"Verifiable by: {row.unverified.verifiable_by}"
+            )
+            for row in rows
+            if row.unverified is not None
+        ]
+        if not requirements:
+            return {}
+        return {
+            "prUrl": pull_request_url,
+            "prHead": revision,
+            "remainingRequirements": requirements,
+            "verificationSummary": (
+                f"{len(requirements)} outstanding criteria; see the verification "
+                f"disclosure on {pull_request_url} for commit {revision}."
+            ),
+        }
+
     def _moonspec_unverified_body_section(self) -> str:
         """List criteria the verifier recorded as outside its reach."""
         gate = self._publish_context.get("moonSpecGate")
@@ -20649,7 +20934,9 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
                 return f"GitHub downstream workflow creation {status}{suffix}."
         return None
 
-    def _record_execution_context(self, *, node_id: str, execution_result: Any) -> None:
+    def _record_execution_context(
+        self, *, node_id: str, execution_result: Any, discover_pr: bool = True
+    ) -> None:
         outputs = self._effective_result_outputs(execution_result)
         if not isinstance(outputs, Mapping):
             return
@@ -20834,9 +21121,10 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             else:
                 self._publish_context.pop("commitCount", None)
 
-        pull_request_url = self._extract_pull_request_url(execution_result)
-        if pull_request_url:
-            self._publish_context["pullRequestUrl"] = pull_request_url
+        if discover_pr:
+            pull_request_url = self._extract_pull_request_url(execution_result)
+            if pull_request_url:
+                self._publish_context["pullRequestUrl"] = pull_request_url
         self._record_publish_metadata_context(outputs)
         self._record_provider_native_publish_context(outputs)
         head_sha = self._coerce_text(
@@ -21123,6 +21411,7 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
         *,
         publish_mode: str,
         pr_publish_optional: bool,
+        issue_finalized_on_target: bool = False,
     ) -> bool:
         """Derive the PR gate from durable publication evidence after all steps."""
 
@@ -21146,6 +21435,8 @@ class MoonMindRunWorkflow(RunFailureDiagnostics):
             self._publish_context.get("pullRequestUrl"), max_chars=500
         ):
             return True
+        if issue_finalized_on_target and self._publish_status == "not_required":
+            return False
         if self._publish_status == "published" and self._publish_context.get(
             "storyOutputMode"
         ) in {"jira", "github"}:

@@ -943,9 +943,38 @@ async def test_dependency_gate_selection_and_preflight_use_fresh_github_state(
     assert any(
         request.url.path == dependency_path for request in activity_boundary.requests
     )
-    # A fresh preflight also protects an explicitly selected issue and sees
-    # a prerequisite that reopened after candidate selection.
+    # The real pre-implementation step must not block independently useful
+    # work even when a completion dependency reopened after admission.
     activity_boundary.detail.update(gate)
+    activity_boundary.dependency_details[dependency_path] = issue(2615, state="open")
+    preflight = await activity_boundary.execute(
+        "github.check_issue_blockers",
+        {"repository": REPOSITORY, "issueNumber": 4024},
+    )
+    assert preflight.outputs["decision"] == "continue"
+    assert preflight.outputs["blockingIssues"] == []
+    assert preflight.outputs["completionDependencies"][0]["number"] == 2615
+    assert all(
+        request.method == "GET"
+        or request.url.path.endswith("/labels")
+        or "/comments" in request.url.path
+        for request in activity_boundary.requests
+    )
+
+
+@pytest.mark.asyncio
+async def test_start_dependency_reopening_still_blocks_preimplementation(activity_boundary):
+    candidate = issue(4024, body="Depends on #2615.")
+    activity_boundary.pages[:] = [[candidate]]
+    activity_boundary.detail.update(candidate)
+    dependency_path = f"/repos/{REPOSITORY}/issues/2615"
+    activity_boundary.dependency_details[dependency_path] = issue(2615, state="closed")
+    result = await activity_boundary.execute(
+        "github.load_issue_preset_brief",
+        {"repository": REPOSITORY, "issueSearch": "", "includeAllAuthors": False},
+    )
+    assert result.status == "COMPLETED"
+    assert result.outputs["issue"]["number"] == 4024
     activity_boundary.dependency_details[dependency_path] = issue(2615, state="open")
     preflight = await activity_boundary.execute(
         "github.check_issue_blockers",
@@ -953,12 +982,7 @@ async def test_dependency_gate_selection_and_preflight_use_fresh_github_state(
     )
     assert preflight.outputs["decision"] == "blocked"
     assert preflight.outputs["blockingIssues"][0]["number"] == 2615
-    assert all(
-        request.method == "GET"
-        or request.url.path.endswith("/labels")
-        or "/comments" in request.url.path
-        for request in activity_boundary.requests
-    )
+    assert preflight.outputs["blockingIssues"][0]["scope"] == PREREQUISITE_SCOPE_START
 
 
 @pytest.mark.asyncio

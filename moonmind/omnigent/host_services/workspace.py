@@ -51,6 +51,8 @@ from moonmind.omnigent.workspace_sources import (
 )
 from moonmind.schemas.agent_runtime_models import AgentExecutionRequest
 from moonmind.schemas.workspace_locator_models import SandboxWorkspaceLocator
+from moonmind.security.acting_owner import current_owner_id, workflow_owner_id
+from moonmind.security.operator_admission import login_mode_enabled
 from moonmind.utils.workspace_paths import chown_tree, open_directory
 from moonmind.workflows.temporal.runtime.workspace_locators import (
     SandboxWorkspaceRecord,
@@ -64,14 +66,9 @@ _SAFE_VOLUME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 
 _LOGGER = logging.getLogger(__name__)
 
-# Bounded recovery for transient git transport failures during the initial
-# sandbox clone: DNS/connect failures (``Could not resolve host: github.com``),
-# hosting outages, and connections dropped mid-transfer (``RPC failed; curl 92
-# HTTP/2 stream ... CANCEL``, ``early EOF``). Unlike a push, a clone has no
-# remote side effects and retries into an emptied target (or resumes a pinned
-# fetch in its private import staging), so it shares the
-# publication outage classifier. Authentication, TLS, configuration, and
-# repository errors fail closed without retry, per docs/Temporal/ErrorTaxonomy.md.
+# Clones have no remote side effects. Retry command timeouts and transient
+# transport failures in private staging. Authentication, TLS, configuration,
+# and repository errors fail immediately.
 _CLONE_MAX_ATTEMPTS = 4
 _PINNED_CLONE_READY = "moonmind-pinned-clone-ready"
 
@@ -101,54 +98,13 @@ def _is_transient_clone_failure(stderr: str) -> bool:
     return publication_failure_is_transient(stderr)
 
 
-def _is_complete_checkout(path: Path) -> bool:
-    """Return True when path looks like another invocation's success.
-
-    A failed ``git clone`` leaves an empty directory or a partial ``.git``
-    without ``HEAD``. Only a directory carrying ``.git/HEAD`` is treated as
-    a checkout another overlapping materialization may have just completed;
-    that checkout must never be deleted by this attempt's cleanup.
-    """
-    try:
-        head = path / ".git" / "HEAD"
-        return path.is_dir() and not path.is_symlink() and head.is_file()
-    except OSError:
-        # Unreadable state is not proof of success; treat it as partial.
-        return False
-
-
-def _remove_partial_clone_sync(path: Path, *, preserve_completed: bool = True) -> bool:
-    """Remove a failed clone target; return True when the target is gone.
-
-    A completed checkout owned by an overlapping materialization is never
-    removed: the caller reuses it instead. Only private pinned import staging
-    may disable that protection. Anything else is best-effort;
-    a concurrent writer or read-only mount leaves the target in place.
-    """
-    try:
-        if preserve_completed and _is_complete_checkout(path):
-            return False
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
-        elif path.is_symlink() or path.exists():
-            try:
-                path.unlink()
-            except OSError:
-                # Best effort: a concurrent writer or read-only mount
-                # leaves the target for the next sweep.
-                pass
-    except OSError:
-        # Best effort: same as above.
-        pass
-    try:
-        return not path.exists()
-    except OSError:
-        return False
-
-
-async def _remove_partial_clone(path: Path, *, preserve_completed: bool = True) -> bool:
-    """Remove a failed clone target off the async event loop."""
-    return await asyncio.to_thread(_remove_partial_clone_sync, path, preserve_completed=preserve_completed)
+def _requires_repository_clone(source: CompiledWorkspaceSource) -> bool:
+    """A content overlay clones only when it has an admitted repository base."""
+    return source.kind == "repository" or bool(
+        source.kind in {"artifact", "checkpoint"}
+        and source.repository_ref
+        and source.repository_branch
+    )
 
 
 class DaemonCommandRunner(Protocol):
@@ -286,32 +242,32 @@ class OmnigentWorkspaceMaterializer:
         repository_owner_ref: str | None = None,
         authority_sink: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
-        # A checkpoint generation uses the existing sandbox owner fence, which
-        # also excludes deletion and sibling cleanup. Other source contracts
-        # retain their existing preparation and grant owners.
+        # Checkpoints and fresh clones use private import staging. Hold the
+        # sandbox owner fence so siblings cannot reclaim active staging or
+        # mistake a partial checkout for a prepared workspace.
         spec = (
             request.workspace_spec if isinstance(request.workspace_spec, dict) else {}
         )
         identity = getattr(request, "step_execution", None)
         fenced = False
-        if identity is not None and plan is not None:
+        if plan is not None and spec.get("workspaceLocator"):
             try:
                 source = compile_workspace_source(
                     spec,
-                    workflow_id=identity.workflow_id,
-                    step_execution_id=identity.step_execution_id,
+                    workflow_id=getattr(identity, "workflow_id", ""),
+                    step_execution_id=getattr(identity, "step_execution_id", ""),
                     runtime="omnigent",
                 )
                 fenced = (
                     bool(
-                        plan
-                        and getattr(plan.payload, "resolvedTools", {}).get(
+                        getattr(getattr(plan, "payload", None), "resolvedTools", {}).get(
                             "initialRepositorySource"
                         )
                     )
                     or source.kind == "checkpoint"
-                    or bool(
-                        source.kind == "repository" and source.repository_commit_sha
+                    or (
+                        getattr(request, "remediation_workspace", None) is None
+                        and _requires_repository_clone(source)
                     )
                 )
             except WorkspaceSourceError:
@@ -331,14 +287,24 @@ class OmnigentWorkspaceMaterializer:
                 # owner-record directory. Revalidate again under the fence;
                 # this early read is not cached authority for mutation.
                 await self._read_step_input_checkpoint(source, request, plan)
-                locator = SandboxWorkspaceLocator.model_validate(
-                    spec.get("workspaceLocator")
-                )
+                try:
+                    locator = SandboxWorkspaceLocator.model_validate(spec["workspaceLocator"])
+                except ValueError as exc:
+                    raise HarnessPlatformError(
+                        "sandbox workspace locator is invalid",
+                        code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                    ) from exc
                 store = SandboxWorkspaceRecordStore(self._root)
-                async with store.materialization_locked(locator.workspace_id):
-                    return await self._materialize(
-                        request, **arguments, workspace_fenced=True
-                    )
+                try:
+                    async with store.materialization_locked(locator.workspace_id):
+                        return await self._materialize(
+                            request, **arguments, workspace_fenced=True
+                        )
+                except WorkspaceLocatorResolutionError as exc:
+                    raise HarnessPlatformError(
+                        f"sandbox workspace locator cannot be verified: {exc}",
+                        code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                    ) from exc
             return await self._materialize(request, **arguments)
         except WorkspaceArtifactProjectionError as exc:
             raise HarnessPlatformError(str(exc), code=exc.code) from exc
@@ -1382,6 +1348,14 @@ class OmnigentWorkspaceMaterializer:
                 "sandbox workspace owner identity is unavailable",
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             )
+        if login_mode_enabled():
+            await self._verify_human_workspace_owner(owner_workflow_id)
+            root = (self._root / "temporal_sandbox").resolve() / sandbox_locator.workspace_id
+            if root.is_symlink():
+                raise HarnessPlatformError(
+                    "workspace owner root is a symbolic link",
+                    code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                )
         expected_workspace_id = hashlib.sha256(
             f"{owner_workflow_id}:{owner_step_execution_id}".encode("utf-8")
         ).hexdigest()[:24]
@@ -1393,7 +1367,6 @@ class OmnigentWorkspaceMaterializer:
         )
         record_store = SandboxWorkspaceRecordStore(self._root)
         try:
-            record_store.ensure(owner_record)
             candidate = resolve_sandbox_workspace_locator(
                 sandbox_locator,
                 workspace_root=self._root,
@@ -1403,6 +1376,7 @@ class OmnigentWorkspaceMaterializer:
                 expected_step_execution_id=owner_step_execution_id,
                 must_exist=False,
             )
+            record_store.ensure(owner_record)
         except Exception as exc:
             raise HarnessPlatformError(
                 f"sandbox workspace owner identity cannot be verified: {exc}",
@@ -1417,11 +1391,7 @@ class OmnigentWorkspaceMaterializer:
             # its completed-restore reconciliation.
             return candidate, record_store, sandbox_locator.workspace_id
         if not existed:
-            if source.kind == "repository" or (
-                source.kind in {"artifact", "checkpoint"}
-                and source.repository_ref
-                and source.repository_branch
-            ):
+            if _requires_repository_clone(source):
                 # A repository source clones; a content source with an
                 # admitted repository base clones that base before the
                 # overlay is projected. Self-contained content sources (no
@@ -1534,6 +1504,19 @@ class OmnigentWorkspaceMaterializer:
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             )
 
+    @staticmethod
+    async def _verify_human_workspace_owner(*workflow_ids: str) -> None:
+        try:
+            actor = await current_owner_id()
+            for workflow_id in workflow_ids:
+                if await workflow_owner_id(workflow_id, require_user=True) != actor:
+                    raise ValueError("workspace belongs to another owner")
+        except Exception as exc:
+            raise HarnessPlatformError(
+                "workspace human owner cannot be verified",
+                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+            ) from exc
+
     async def _resolve_granted_workspace(
         self,
         source: CompiledWorkspaceSource,
@@ -1596,6 +1579,16 @@ class OmnigentWorkspaceMaterializer:
                 str(exc),
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             ) from exc
+        if login_mode_enabled():
+            await self._verify_human_workspace_owner(
+                record.workflow_id, target_workflow_id
+            )
+            root = (self._root / "temporal_sandbox").resolve() / grant.workspace_id
+            if root.is_symlink():
+                raise HarnessPlatformError(
+                    "workspace owner root is a symbolic link",
+                    code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
+                )
         # Stale generations fail before any filesystem use; the ledger lives
         # beside the owner records, never inside a materialized workspace.
         try:
@@ -1661,10 +1654,7 @@ class OmnigentWorkspaceMaterializer:
         operator-authored absolute path can never be materialized implicitly.
         """
 
-        if source.kind not in {"repository", "artifact", "checkpoint"} or (
-            source.kind in {"artifact", "checkpoint"}
-            and not (source.repository_ref and source.repository_branch)
-        ):
+        if not _requires_repository_clone(source):
             # Self-contained artifact/checkpoint restores and scratch sources
             # prepare an empty attempt-owned directory with no clone and no
             # source-credential lookup.
@@ -1719,16 +1709,10 @@ class OmnigentWorkspaceMaterializer:
         )
         staging = None
         try:
-            clone_candidate = candidate
-            if source.repository_commit_sha:
-                # Pinned preparation is fenced by the existing workspace owner.
-                # A killed fetch/checkout leaves only disposable import staging,
-                # never a branch-tip checkout mistaken for a prepared candidate.
-                candidate.parent.mkdir(parents=True, exist_ok=True)
-                staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=candidate.parent))
-                clone_candidate = staging / "repository"
-            await self._clone_into_volume(
-                rel=clone_candidate.relative_to(self._root),
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=candidate.parent))
+            clone_candidate = await self._clone_into_volume(
+                staging=staging,
                 source=clone_source,
                 branch=branch,
                 token=acquired.credential.use_now(bytes) if acquired else b"",
@@ -1737,7 +1721,7 @@ class OmnigentWorkspaceMaterializer:
                 endpoint=identity.endpoint,
                 commit_sha=source.repository_commit_sha,
             )
-            if staging is not None:
+            if source.repository_commit_sha:
                 # The initial branch receipt is part of the unpublished
                 # checkout. A crash after promotion must not leave a detached
                 # candidate that cannot prove whether branch initialization ran.
@@ -1753,18 +1737,18 @@ class OmnigentWorkspaceMaterializer:
                     clone_candidate, source.repository_commit_sha,
                     runtime_uid=runtime_uid, runtime_gid=runtime_gid,
                 )
-                _promote_absent_pinned_checkout(clone_candidate, candidate)
+            _promote_absent_checkout(clone_candidate, candidate)
 
         finally:
             if acquired is not None:
                 acquired.credential.clear()
             if staging is not None:
-                shutil.rmtree(staging, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, staging, ignore_errors=True)
 
     async def _clone_into_volume(
         self,
         *,
-        rel: Path,
+        staging: Path,
         source: str,
         branch: str,
         token: bytes,
@@ -1772,7 +1756,7 @@ class OmnigentWorkspaceMaterializer:
         runtime_gid: int,
         endpoint: str = "https://github.com",
         commit_sha: str | None = None,
-    ) -> None:
+    ) -> Path:
         """Clone into the agent-workspaces volume through the Docker daemon.
 
         The worker image deliberately ships without a host ``git``; the same
@@ -1784,7 +1768,6 @@ class OmnigentWorkspaceMaterializer:
         git_user_name, git_user_email = resolve_git_identity()
         clone_options = dict(
             volume=self._workspace_volume,
-            target_in_volume=rel.as_posix(),
             source=source,
             branch=branch,
             image=image,
@@ -1794,7 +1777,6 @@ class OmnigentWorkspaceMaterializer:
             endpoint=endpoint,
             commit_sha=commit_sha,
         )
-        argv = build_daemon_git_clone_argv(**clone_options)
         # The one-shot container reads the token on stdin and exposes it to Git
         # through an ephemeral credential helper. The clean source URL is the
         # only remote persisted in the authoritative workspace; credentials do
@@ -1802,71 +1784,37 @@ class OmnigentWorkspaceMaterializer:
         # The commit identity does persist there: it is deployment
         # configuration rather than a secret, and a skill that owns its own
         # publication has nowhere else to read one from.
-        # Transient transport failures (DNS, connect, mid-transfer drops)
-        # retry in place with exponential backoff; anything else fails closed
-        # immediately.
-        # Cleanup never deletes another overlapping materialization's
-        # completed checkout: that checkout is reused instead.
-        last_stderr = ""
-        target = self._root / rel
+        resume_pin = False
         for attempt in range(1, _CLONE_MAX_ATTEMPTS + 1):
-            code, stdout, stderr = await self._runner(argv, token)
-            last_stderr = stderr or ""
-            if code == 0:
-                break
-            complete_checkout = _is_complete_checkout(target)
-            if commit_sha is None and complete_checkout:
-                _LOGGER.warning(
-                    "Sandbox workspace clone found a completed checkout; "
-                    "reusing it instead of retrying",
-                )
-                break
-            if (
-                not _is_transient_clone_failure(last_stderr)
-                or attempt == _CLONE_MAX_ATTEMPTS
-            ):
-                # Leave no partial checkout behind: a retry reuses the same
-                # attempt workspace, and a leftover directory would skip the
-                # clone and treat the broken partial as complete.
-                if commit_sha is not None:
-                    await _remove_partial_clone(target, preserve_completed=False)
-                else:
-                    await _remove_partial_clone(target)
-                detail = last_stderr.strip()[-300:]
-                raise HarnessPlatformError(
-                    "sandbox workspace clone failed for the requested branch"
-                    + (f": {detail}" if detail else ""),
-                    code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
-                )
-            # A pinned clone lives only in this invocation's private import
-            # staging. Only the trusted script's post-clone/config marker proves
-            # that fetch/checkout may resume; a partial clone can already have
-            # .git/HEAD without its required objects. No marker means rebuild
-            # this private staging, never a promoted or checkpoint candidate.
-            if (
-                commit_sha is not None and complete_checkout
-                and _PINNED_CLONE_READY in (stdout or "").splitlines()
-            ):
-                argv = build_daemon_git_clone_argv(
-                    **clone_options, resume_pinned_checkout=True,
-                )
-                retry_ready = True
-            elif commit_sha is not None:
-                retry_ready = await _remove_partial_clone(target, preserve_completed=False)
-                argv = build_daemon_git_clone_argv(**clone_options)
+            if not resume_pin:
+                # A timeout kills the Docker client, but the daemon may still
+                # write to that attempt. Never reuse its directory, even if
+                # .git/HEAD exists: Git creates it before receiving objects.
+                target = staging / f"repository-{attempt}"
+            argv = build_daemon_git_clone_argv(
+                **clone_options,
+                target_in_volume=target.relative_to(self._root).as_posix(),
+                resume_pinned_checkout=resume_pin,
+            )
+            try:
+                code, stdout, stderr = await self._runner(argv, token)
+            except TimeoutError:
+                detail = "clone command timed out"
+                transient = True
+                resume_pin = False
             else:
-                retry_ready = await _remove_partial_clone(target)
-            if not retry_ready:
-                if commit_sha is None and _is_complete_checkout(target):
-                    _LOGGER.warning(
-                        "Sandbox workspace clone found a completed checkout; "
-                        "reusing it instead of retrying",
-                    )
+                if code == 0:
                     break
-                # Cleanup failed on a partial checkout: retrying would fail
-                # deterministically with "already exists" and mask the
-                # original transport diagnostic, so fail with that diagnostic.
-                detail = last_stderr.strip()[-300:]
+                detail = (stderr or "").strip()[-300:]
+                transient = _is_transient_clone_failure(stderr or "")
+                # Only a completed command with the trusted post-clone marker
+                # can resume a pinned fetch without repeating the clone.
+                resume_pin = (
+                    commit_sha is not None
+                    and _PINNED_CLONE_READY in (stdout or "").splitlines()
+                    and (target / ".git" / "HEAD").is_file()
+                )
+            if not transient or attempt == _CLONE_MAX_ATTEMPTS:
                 raise HarnessPlatformError(
                     "sandbox workspace clone failed for the requested branch"
                     + (f": {detail}" if detail else ""),
@@ -1881,16 +1829,9 @@ class OmnigentWorkspaceMaterializer:
                 delay,
             )
             await asyncio.sleep(delay)
-        else:  # pragma: no cover - loop always breaks or raises
-            detail = last_stderr.strip()[-300:]
-            raise HarnessPlatformError(
-                "sandbox workspace clone failed for the requested branch"
-                + (f": {detail}" if detail else ""),
-                code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
-            )
         ownership_argv = build_daemon_workspace_chown_argv(
             volume=self._workspace_volume,
-            target_in_volume=rel.as_posix(),
+            target_in_volume=target.relative_to(self._root).as_posix(),
             runtime_uid=runtime_uid,
             runtime_gid=runtime_gid,
             image=image,
@@ -1903,9 +1844,10 @@ class OmnigentWorkspaceMaterializer:
                 + (f": {detail}" if detail else ""),
                 code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
             )
+        return target
 
 
-def _promote_absent_pinned_checkout(staging: Path, candidate: Path) -> None:
+def _promote_absent_checkout(staging: Path, candidate: Path) -> None:
     """Atomically publish verified bytes without replacing even an empty target."""
     # The Linux workspace owner already fences sibling materializers. NOREPLACE
     # additionally protects a destination created outside that owner fence.
@@ -1913,7 +1855,7 @@ def _promote_absent_pinned_checkout(staging: Path, candidate: Path) -> None:
     rename = getattr(libc, "renameat2", None)
     if rename is None:
         raise HarnessPlatformError(
-            "atomic pinned checkout promotion is unavailable",
+            "atomic checkout promotion is unavailable",
             code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
         )
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
@@ -1921,8 +1863,8 @@ def _promote_absent_pinned_checkout(staging: Path, candidate: Path) -> None:
     if rename(-100, os.fsencode(staging), -100, os.fsencode(candidate), 1) != 0:
         error = ctypes.get_errno()
         raise HarnessPlatformError(
-            "pinned checkout destination already exists" if error == errno.EEXIST
-            else "atomic pinned checkout promotion failed",
+            "checkout destination already exists" if error == errno.EEXIST
+            else "atomic checkout promotion failed",
             code=HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED,
         )
 

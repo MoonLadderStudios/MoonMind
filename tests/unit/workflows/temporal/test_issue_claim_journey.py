@@ -161,6 +161,17 @@ async def journey(tmp_path, monkeypatch, request):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             issue_state = state["extra_state"] if "/issues/3971/" in self.path else state
+            if self.path == "/graphql" and state.get("native_closure"):
+                self.respond({"data": {"repository": {"issue": {
+                    "number": 3970,
+                    "repository": {"nameWithOwner": repository},
+                    "state": state.get("state", "open").upper(),
+                    "stateReason": "COMPLETED", "viewerCanReopen": True,
+                    "labels": {"nodes": [{"name": label} for label in state["labels"]],
+                               "pageInfo": {"hasNextPage": False}},
+                    "timelineItems": {"nodes": [state["native_closure"]]},
+                }}}})
+                return
             if self.path.endswith("/comments"):
                 state["posts"] += 1
                 comment = {
@@ -186,6 +197,15 @@ async def journey(tmp_path, monkeypatch, request):
 
         def do_PATCH(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/issues/3970") and payload == {"state": "open"}:
+                state["reopens"] = state.get("reopens", 0) + 1
+                state["state"] = "open"
+                self.respond(self.issue())
+                return
+            if self.path.endswith("/issues/3970") and payload == {"state": "closed"}:
+                state["state"] = "closed"
+                self.respond(self.issue())
+                return
             if "/issues/comments/" not in self.path:
                 self.respond({}, 404)
                 return
@@ -362,6 +382,14 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
         return "", "No deployment credential"
 
     monkeypatch.setattr(GitHubService, "resolve_github_token", only_claimant)
+    async def admitted_issue_headers(self, token, *, repo, admitted_workflow_id,
+                                     operation, action):
+        assert self._claim_owner == context["execution_owner"]
+        assert admitted_workflow_id == "parent"
+        assert repo == "example/repo" and operation == "read"
+        return {"Authorization": "Bearer fixture-only"}, None
+
+    monkeypatch.setattr(GitHubService, "_operation_headers", admitted_issue_headers)
     monkeypatch.setattr(GitHubService, "check_issue_label_readiness", AsyncMock(return_value={"ready": True}))
     repo = inputs["repository"]
     head, merge = "a" * 40, "b" * 40
@@ -387,6 +415,145 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
     assert disclosure_reader.await_args.kwargs["admitted_workflow_id"] == "parent"
     assert result.outputs["confirmedState"] == "closed"
     assert set(state["labels"]) == {"bug", "status: done"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("disclosure_missing", [False, True])
+async def test_unverified_native_close_restores_only_claimed_issue(journey, monkeypatch, native, disclosure_missing):
+    from unittest.mock import AsyncMock
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
+
+    state, service, sessions = journey
+    repo = "example/repo"
+    inputs = {"repository": repo, "issueNumber": 3970}
+    context = {"execution_owner": "default/parent", "admittedWorkflowId": "parent"}
+    brief = await tools.load_github_issue_preset_brief(inputs, context, github_service_factory=lambda: service)
+    assert brief.status == "COMPLETED"
+    head, merge = "a" * 40, "b" * 40
+    url = f"https://github.com/{repo}/pull/7"
+    review = await tools.update_github_issue_status(
+        {**inputs, "mode": "code_review", "requireVerification": False},
+        {**context, "previousOutputs": {"pullRequestUrl": url, "headSha": head, "baseBranch": "main",
+            **({"remainingRequirements": ["AC-2: Needs native render proof. Verifiable by: GPU CI"]} if disclosure_missing else {})}},
+        github_service_factory=lambda: service,
+    )
+    assert review.status == "COMPLETED", review.outputs
+    state.update(state="closed", native_closure={
+        "__typename": "ClosedEvent", "id": "closed-3970", "stateReason": "COMPLETED",
+        "closer": {"__typename": "PullRequest", "number": 7,
+                   "repository": {"nameWithOwner": repo}, "mergeCommit": {"oid": merge}}
+        if native else None,
+    })
+    monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value={
+        "number": 7, "title": "Implement #3970", "body": "Closes #3970",
+        "state": "closed", "merged": True, "merge_commit_sha": merge,
+        "base": {"ref": "main"}, "head": {"ref": "work", "sha": head, "repo": {"full_name": repo}},
+    }))
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure", AsyncMock(
+        return_value=None if disclosure_missing else "## Unverified criteria\n\n- AC-2: Needs native render proof. Verifiable by: GPU CI"
+    ))
+    monkeypatch.setattr(service, "read_repository_target", AsyncMock(
+        return_value={"ref": "refs/heads/main", "revision": merge}
+    ))
+    for _ in range(2):
+        result = await tools.update_github_issue_status(
+            {**inputs, "mode": "done"}, context, github_service_factory=lambda: service,
+            merged_pull_request={"repo": repo, "number": 7, "url": url, "headSha": head,
+                                 "headBranch": "work", "baseBranch": "main"},
+        )
+        assert result.status == "FAILED"
+        assert result.outputs["reasonCode"] == "merged_unverified"
+    assert state.get("reopens", 0) == int(native), result.outputs
+    assert state["state"] == ("open" if native else "closed")
+    assert "status: code-review" in state["labels"]
+    receipt = await IssueClaimStore(sessions).get(context["execution_owner"])
+    handoff = parse_attempt_comment(receipt.comment_body).handoff
+    if native:
+        assert handoff.next_action == "verify"
+        assert any("AC-2" in requirement for requirement in handoff.remaining_requirements)
+        assert handoff.pr_head == head
+    else:
+        assert handoff.next_action == "continue_review"
+    assert state["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dependency_unavailable", [False, True])
+async def test_merged_completion_dependency_gap_is_rechecked_after_claim_handoff(
+    journey, monkeypatch, dependency_unavailable,
+):
+    from unittest.mock import AsyncMock
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
+
+    state, service, sessions = journey
+    repo = "example/repo"
+    inputs = {"repository": repo, "issueNumber": 3970}
+    context = {"execution_owner": "default/parent", "admittedWorkflowId": "parent"}
+    brief = await tools.load_github_issue_preset_brief(
+        inputs, context, github_service_factory=lambda: service,
+    )
+    assert brief.status == "COMPLETED"
+    head, merge = "a" * 40, "b" * 40
+    url = f"https://github.com/{repo}/pull/7"
+    review = await tools.update_github_issue_status(
+        {**inputs, "mode": "code_review", "requireVerification": False},
+        {**context, "previousOutputs": {"pullRequestUrl": url, "headSha": head,
+                                        "baseBranch": "main"}},
+        github_service_factory=lambda: service,
+    )
+    assert review.status == "COMPLETED", review.outputs
+    state.update(
+        body="Completion depends on #3971.",
+        extra_state={"state": "open", "labels": [], "comments": []},
+        state="closed", native_closure={
+            "__typename": "ClosedEvent", "id": "closed-3970",
+            "stateReason": "COMPLETED", "closer": {
+                "__typename": "PullRequest", "number": 7,
+                "repository": {"nameWithOwner": repo}, "mergeCommit": {"oid": merge},
+            },
+        },
+    )
+    if dependency_unavailable:
+        state["failed_read_path"] = "/repos/example/repo/issues/3971"
+    monkeypatch.setattr(service, "_operation_headers", AsyncMock(
+        return_value=({"Authorization": "Bearer fixture-only"}, None),
+    ))
+    monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value={
+        "number": 7, "title": "Implement #3970", "body": "Refs #3970",
+        "state": "closed", "merged": True, "merge_commit_sha": merge,
+        "base": {"ref": "main"}, "head": {"ref": "work", "sha": head,
+                                          "repo": {"full_name": repo}},
+    }))
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure",
+                        AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "read_repository_target", AsyncMock(
+        return_value={"ref": "refs/heads/main", "revision": merge},
+    ))
+    merged = {"repo": repo, "number": 7, "url": url, "headSha": head,
+              "headBranch": "work", "baseBranch": "main"}
+    first = await tools.update_github_issue_status(
+        {**inputs, "mode": "done"}, context, github_service_factory=lambda: service,
+        merged_pull_request=merged,
+    )
+    assert first.outputs["reasonCode"] == "merged_unverified", first.outputs
+    assert state["state"] == "open"
+    receipt = await IssueClaimStore(sessions).get(context["execution_owner"])
+    handoff = parse_attempt_comment(receipt.comment_body).handoff
+    assert handoff.next_action == "verify"
+    assert not handoff.remaining_requirements
+    assert "prerequisite" in handoff.verification_summary.casefold()
+
+    state["extra_state"]["state"] = "closed"
+    state.pop("failed_read_path", None)
+    final = await tools.update_github_issue_status(
+        {**inputs, "mode": "done"}, context, github_service_factory=lambda: service,
+        merged_pull_request=merged,
+    )
+    assert final.status == "COMPLETED", final.outputs
+    assert state["state"] == "closed"
+    assert "status: done" in state["labels"]
+    assert state.get("reopens", 0) == 1
 
 
 @pytest.mark.asyncio
@@ -2092,3 +2259,317 @@ async def test_finalization_receipt_phases_are_immutable_and_explicit(journey, p
     with pytest.raises(ValueError, match="Unknown claim finalization phase"):
         await store.record_finalization(context["execution_owner"], "unknown", value)
     assert (await store.get(context["execution_owner"])).finalization_json == {phase: value}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["before_intent", "after_patch", "after_patch_sustained"])
+async def test_verified_handoff_survives_transient_comment_read_failure(journey, monkeypatch, stage):
+    """Keep the same claim and accepted handoff through a transient 503."""
+    from dataclasses import replace
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment, render_attempt_comment
+    from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
+
+    state, service, sessions = journey
+    store = IssueClaimStore(sessions)
+    owner = "default/review-handoff"
+    result = await tools.load_github_issue_preset_brief(
+        {"repository": "example/repo", "issueSearch": ""},
+        {"execution_owner": owner}, github_service_factory=lambda: service,
+    )
+    assert result.status == "COMPLETED"
+    receipt = await store.get(owner)
+    current = parse_attempt_comment(receipt.comment_body).handoff
+    handoff = replace(
+        current, activity="awaiting-review", outcome="implemented",
+        next_action="continue_review", pr_url="https://github.com/example/repo/pull/42",
+    )
+    body = render_attempt_comment(handoff)
+    original_read = service.list_issue_comments
+    original_update = service.update_issue_comment
+    reads_failed = 0
+    updates = 0
+    failure_limit = 3 if stage == "after_patch_sustained" else 1
+
+    async def read(**kwargs):
+        nonlocal reads_failed
+        if reads_failed < failure_limit and (stage == "before_intent" or updates):
+            reads_failed += 1
+            return {"ok": False, "reasonCode": "list_failed", "httpStatus": 503}
+        return await original_read(**kwargs)
+
+    async def update(**kwargs):
+        nonlocal updates
+        updates += 1
+        return await original_update(**kwargs)
+
+    monkeypatch.setattr(service, "list_issue_comments", read)
+    monkeypatch.setattr(service, "update_issue_comment", update)
+    if stage == "after_patch_sustained":
+        from moonmind.workflows.temporal.issue_claim_store import reconcile_claim_comment
+
+        with pytest.raises(ValueError, match="claim comment update is unconfirmed"):
+            await publish_claim_comment(store, receipt, service, body)
+        # A process restart can construct the existing durable store afresh.
+        # The remote PATCH succeeded, but its local confirmation is pending.
+        store = IssueClaimStore(sessions)
+        pending = await store.get(owner)
+        assert pending.pending_comment_body == body
+        assert parse_attempt_comment(pending.comment_body).handoff.pr_url == ""
+        await reconcile_claim_comment(store, pending, service)
+    else:
+        assert await publish_claim_comment(store, receipt, service, body) == receipt.comment_id
+    assert reads_failed == failure_limit and updates == 1 and state["posts"] == 1
+    retained = await store.get(owner)
+    assert parse_attempt_comment(retained.comment_body).handoff.pr_url == handoff.pr_url
+    assert retained.pending_comment_body is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("obstruction", [
+    None, "changed_head", "changed_base", "hold", "successor", "expired_successor",
+    "github_503", "authority_unavailable", "unknown_dispatch", "verification_missing",
+    "mixed", "lost_label_ack", "normal", "normal_mixed",
+    "pending_lease_ack", "pending_lease_unapplied", "pending_conflict", "remaining_requirements",
+])
+async def test_accepted_pr_survives_first_finalization_read_outage(journey, monkeypatch, obstruction):
+    """The accepted native publication exists before the first status read."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from temporalio.api.common.v1 import ActivityType
+    from temporalio.api.history.v1 import (
+        ActivityTaskScheduledEventAttributes, ActivityTaskStartedEventAttributes,
+        ActivityTaskCompletedEventAttributes, HistoryEvent, WorkflowExecutionStartedEventAttributes,
+    )
+    from temporalio.client import WorkflowExecutionStatus
+    from moonmind.workflows.temporal import github_issue_claim_recovery as recovery
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment, render_attempt_comment
+    from dataclasses import replace
+
+    state, service, sessions = journey
+    store = IssueClaimStore(sessions)
+    owner = "default/native-published-review"
+    context = {"execution_owner": owner}
+    issue = {"repository": "example/repo", "issueSearch": ""}
+    brief = await tools.load_github_issue_preset_brief(issue, context, github_service_factory=lambda: service)
+    assert brief.status == "COMPLETED"
+    receipt = await store.get(owner)
+    url = "https://github.com/example/repo/pull/42"
+    head = "a" * 40
+    accepted = {"branch": "fix", "headSha": head, "baseBranch": "main"}
+    context["previousOutputs"] = {
+        "pullRequestUrl": url,
+        "publishContext": {"pullRequestUrl": url, "acceptedPublishedHead": accepted},
+    }
+    if obstruction == "remaining_requirements":
+        context["previousOutputs"].update(prUrl=url, prHead=head,
+            remainingRequirements=["AC-2: Needs native render proof. Verifiable by: GPU CI"],
+            verificationSummary="Outstanding AC-2 at exact candidate head")
+    finalize = {
+        "repository": "example/repo", "issueNumber": receipt.issue_number,
+        "mode": "finalize_after_pr_or_done",
+        "requireVerification": obstruction == "verification_missing",
+    }
+    original = service.list_issue_comments
+    if obstruction not in {"normal", "normal_mixed"}:
+        monkeypatch.setattr(service, "list_issue_comments", AsyncMock(
+            return_value={"ok": False, "reasonCode": "list_failed", "httpStatus": 503}
+        ))
+    else:
+        monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value={
+            "number": 42, "state": "open", "merged": False, "draft": False,
+            "head": {"ref": "fix", "sha": head, "repo": {"full_name": "example/repo"}},
+            "base": {"ref": "main", "repo": {"full_name": "example/repo"}},
+            "title": "Fix #3970",
+        }))
+    from moonmind.workflows.skills.tool_dispatcher import ToolActivityDispatcher, execute_tool_activity
+    from moonmind.workflows.skills.tool_plan_contracts import parse_tool_definition
+    from moonmind.workflows.skills.tool_registry import ToolRegistrySnapshot
+    from moonmind.workflows.temporal.activity_runtime import _default_registry_skill_payload
+
+    monkeypatch.setattr(tools.update_github_issue_status, "__kwdefaults__", {
+        **tools.update_github_issue_status.__kwdefaults__,
+        "github_service_factory": lambda: service,
+    })
+    dispatcher = ToolActivityDispatcher()
+    tools.register_story_output_tool_handlers(dispatcher)
+    tool_name = tools.GITHUB_UPDATE_ISSUE_STATUS_TOOL_NAME
+    registry = ToolRegistrySnapshot(
+        digest="reg:sha256:5792-recovery",
+        artifact_ref="art:sha256:5792-recovery",
+        skills=(parse_tool_definition(_default_registry_skill_payload(name=tool_name)),),
+    )
+    original_remove = service.remove_issue_label
+    if obstruction == "normal_mixed":
+        monkeypatch.setattr(service, "remove_issue_label", AsyncMock(
+            return_value={"ok": False, "reasonCode": "outcome_unknown"}
+        ))
+    result = await execute_tool_activity(
+        invocation_payload={"id": "finalize", "tool": {"type": "skill", "name": tool_name}, "inputs": finalize},
+        registry_snapshot=registry, dispatcher=dispatcher, context=context,
+    )
+    if obstruction == "normal":
+        assert result.status == "COMPLETED", result.outputs
+        receipt = await store.get(owner)
+        assert receipt.finalization_json["publication_review"]["prUrl"] == url
+        assert state["labels"] == ["status: code-review"]
+        return
+    assert result.status == "FAILED"
+    receipt = await store.get(owner)
+    saved = receipt.finalization_json["publication"]
+    if obstruction == "normal_mixed":
+        assert set(state["labels"]) == {"status: code-review", "status: in-progress"}
+        assert receipt.finalization_json["publication_label_intent"] == saved
+        monkeypatch.setattr(service, "remove_issue_label", original_remove)
+        retried = await tools.update_github_issue_status(finalize, context, github_service_factory=lambda: service)
+        assert retried.status == "FAILED" and retried.outputs["reasonCode"] == "publication_review_pending"
+        assert set(state["labels"]) == {"status: code-review", "status: in-progress"}
+        obstruction = None
+    assert (saved["prUrl"], saved["headSha"], saved["branch"], saved["baseBranch"]) == (url, head, "fix", "main")
+    monkeypatch.setattr(service, "list_issue_comments", original)
+    conflicting = await tools.update_github_issue_status(
+        {**finalize, "pullRequestUrl": "https://github.com/example/repo/pull/43"},
+        {"execution_owner": owner},
+        github_service_factory=lambda: service,
+    )
+    assert conflicting.status == "FAILED"
+    assert conflicting.outputs["reasonCode"] == "claim_publication_conflict"
+    failure_finalization = await tools.finalize_github_issue_failed_attempt(
+        _safe_terminal_inputs(), {"execution_owner": owner}, github_service_factory=lambda: service,
+    )
+    assert failure_finalization.outputs["reasonCode"] == "publication_review_pending"
+    assert not (await store.get(owner)).released
+    # An expired reservation must not be overwritten by a normal search
+    # while the accepted publication is awaiting reconciliation.
+    expired = replace(
+        parse_attempt_comment(receipt.comment_body).handoff,
+        lease_renewed_at=(datetime.now(UTC) - timedelta(minutes=6)).isoformat(),
+        lease_expires_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    )
+    from moonmind.workflows.temporal.issue_claim_store import publish_claim_comment
+    await publish_claim_comment(store, receipt, service, render_attempt_comment(expired))
+    await store.end_ownership(owner, receipt.attempt_id, reason="reservation_expired")
+    if obstruction in {"pending_lease_ack", "pending_lease_unapplied", "pending_conflict"}:
+        pending = replace(expired,
+            lease_renewed_at=(datetime.now(UTC) - timedelta(minutes=5)).isoformat(),
+            lease_expires_at=(datetime.now(UTC) - timedelta(seconds=30)).isoformat(),
+        )
+        if obstruction == "pending_conflict":
+            pending = replace(pending, pr_url="https://github.com/example/repo/pull/43")
+        pending_body = render_attempt_comment(pending)
+        await store.prepare_comment_update(owner, pending_body)
+        if obstruction == "pending_lease_ack":
+            state["comments"][0]["body"] = pending_body
+    next_run = await tools.load_github_issue_preset_brief(
+        issue, {"execution_owner": "default/fifo-before-recovery"}, github_service_factory=lambda: service
+    )
+    assert next_run.completion_disposition == "idle"
+    assert state["posts"] == 1
+
+    pr = {
+        "number": 42, "state": "open", "merged": False, "draft": False,
+        "head": {"ref": "fix", "sha": "b" * 40 if obstruction == "changed_head" else head, "repo": {"full_name": "example/repo"}},
+        "base": {"ref": "other" if obstruction == "changed_base" else "main", "repo": {"full_name": "example/repo"}},
+        "title": "Fix #3970",
+    }
+    pr_read = AsyncMock(return_value=pr)
+    if obstruction == "github_503":
+        pr_read.side_effect = httpx.HTTPStatusError(
+            "outage", request=httpx.Request("GET", url),
+            response=httpx.Response(503),
+        )
+    if obstruction == "authority_unavailable":
+        from moonmind.workflows.temporal.artifacts import TemporalArtifactUnavailableError
+        pr_read.side_effect = TemporalArtifactUnavailableError(
+            "art_fixture", dependency="authority", operation="get_metadata"
+        )
+    monkeypatch.setattr(service, "read_pull_request", pr_read)
+    if obstruction == "hold":
+        state["labels"].append("manual-only")
+    if obstruction == "mixed":
+        state["labels"].append("status: code-review")
+    if obstruction == "lost_label_ack":
+        original_add = service.add_issue_labels
+
+        async def lost_add(**kwargs):
+            response = await original_add(**kwargs)
+            assert response.get("ok")
+            return {"ok": False, "reasonCode": "outcome_unknown"}
+
+        monkeypatch.setattr(service, "add_issue_labels", lost_add)
+    if obstruction in {"successor", "expired_successor"}:
+        later = replace(
+            expired, attempt_id="att-new", workflow_id="default/other",
+            lease_expires_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat()
+            if obstruction == "successor" else expired.lease_expires_at,
+        )
+        state["comments"].append({"id": 2, "body": render_attempt_comment(later), "user": {"id": 123, "login": "fixture-owner"}})
+    handle = SimpleNamespace(
+        describe=AsyncMock(return_value=SimpleNamespace(
+            status=WorkflowExecutionStatus.FAILED,
+            close_time=datetime.now(UTC) - timedelta(minutes=10),
+            workflow_type="MoonMind.UserWorkflow", run_id="parent-run",
+        )),
+    )
+    async def events(**kwargs):
+        yield HistoryEvent(event_id=1, workflow_execution_started_event_attributes=WorkflowExecutionStartedEventAttributes())
+        yield HistoryEvent(event_id=2, activity_task_scheduled_event_attributes=ActivityTaskScheduledEventAttributes(
+            activity_type=ActivityType(name="mm.tool.execute")
+        ))
+        yield HistoryEvent(event_id=3, activity_task_started_event_attributes=ActivityTaskStartedEventAttributes(scheduled_event_id=2))
+        if obstruction != "unknown_dispatch":
+            yield HistoryEvent(event_id=4, activity_task_completed_event_attributes=ActivityTaskCompletedEventAttributes(scheduled_event_id=2))
+    handle.fetch_history_events = events
+    client = SimpleNamespace(get_workflow_handle=lambda *args, **kwargs: handle)
+    sweep = await recovery.reconcile_local_claims(
+        state={}, store=store, service=service, client_factory=AsyncMock(return_value=client)
+    )
+    retained = await store.get(owner)
+    if obstruction == "lost_label_ack":
+        assert sweep["results"][0]["reasonCode"] == "publication_review_label_pending"
+        assert retained.finalization_json["publication_label_intent"] == saved
+        assert set(state["labels"]) == {"status: in-progress", "status: code-review"}
+        monkeypatch.setattr(service, "add_issue_labels", original_add)
+        sweep = await recovery.reconcile_local_claims(
+            state={}, store=store, service=service, client_factory=AsyncMock(return_value=client)
+        )
+        retained = await store.get(owner)
+        obstruction = None
+    if obstruction in {"pending_lease_ack", "pending_lease_unapplied"}:
+        assert retained.pending_comment_body is None
+        obstruction = None
+    remaining_case = obstruction == "remaining_requirements"
+    if remaining_case:
+        obstruction = None
+    if obstruction:
+        assert "publication_review" not in retained.finalization_json
+        if obstruction == "mixed":
+            assert set(state["labels"]) == {"status: in-progress", "status: code-review"}
+        else:
+            assert "status: code-review" not in state["labels"]
+        assert sweep["results"][0]["reasonCode"] != "publication_review_confirmed"
+        if obstruction == "github_503":
+            assert sweep["results"][0]["reasonCode"] == "publication_review_github_http_503"
+        elif obstruction == "authority_unavailable":
+            assert sweep["results"][0]["reasonCode"] == "publication_review_artifact_authority_unavailable"
+        elif obstruction == "unknown_dispatch":
+            assert sweep["results"][0]["reasonCode"] == "shared_mutation_outcome_unknown"
+        elif obstruction == "pending_conflict":
+            assert sweep["results"][0]["reasonCode"] == "publication_review_pending_conflict"
+            assert retained.pending_comment_body == pending_body
+            assert state["comments"][0]["body"] != pending_body
+    else:
+        assert sweep["results"][0]["reasonCode"] == "publication_review_confirmed", sweep
+        handoff = parse_attempt_comment(retained.comment_body).handoff
+        assert (handoff.pr_url, handoff.pr_head, handoff.pr_base) == (url, head, "main")
+        assert handoff.activity == "awaiting-review" and handoff.next_action == ("verify" if remaining_case else "continue_review")
+        if remaining_case:
+            assert handoff.remaining_requirements == ("AC-2: Needs native render proof. Verifiable by: GPU CI",)
+            assert handoff.verification_summary == "Outstanding AC-2 at exact candidate head"
+        assert handoff.retry_remaining == 3 and handoff.writers_stopped
+        assert state["labels"] == ["status: code-review"]
+        assert retained.finalization_json["publication_review"]["prUrl"] == url
+        assert (await tools.load_github_issue_preset_brief(
+            issue, {"execution_owner": "default/fifo-after-recovery"}, github_service_factory=lambda: service
+        )).completion_disposition == "idle"
+        assert state["posts"] == 1

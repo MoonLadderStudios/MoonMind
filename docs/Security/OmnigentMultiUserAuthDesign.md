@@ -230,8 +230,13 @@ Omnigent would then own step restarts.
 
 Omnigent also gives each runner a 30-minute bearer with the machine principal's
 full access. Login mode is not available until both credentials are confined,
-with no fallback to a shared token. A step whose host loses authentication
-fails within its stall window with an error naming the cause.
+with no fallback to a shared token. The staged launch adapter validates the issued
+host identity and expiry, uses a separate lease-owned control volume and passes
+only `OMNIGENT_HOST_TOKEN` at bootstrap. Cleanup revokes the generation-fenced
+credential after removing the host. Production does not inject this adapter until
+upstream issuance, renewal and runner isolation are qualified. A step whose
+host loses authentication must fail within its stall window with an error naming
+the cause.
 
 ### Sessions in Omnigent's own UI
 
@@ -323,6 +328,22 @@ step can be turned against its neighbors without any person intending it.
 | Repository and dependency caches | A cache that can hold repository content or private packages is per owner. A shared cache is read-only and holds public content only. | Hosts mount none. Their container jobs share writable Unreal and scanner caches with every caller. |
 | Backend services | From inside a host, the database, object store and Temporal are unreachable, and MoonMind's API accepts only that step's own credential. | None is on the hosts' network. The egress proxy passes three API routes. Omnigent is direct. |
 | Other hosts | Hosts cannot reach each other over the network. | All hosts share one open network. |
+
+The staged owner-isolation checks require an enrollment snapshot to
+match its owner's current credential volume and mount path. In login mode,
+sandbox paths and existing-workspace grants must resolve to the admitted
+human owner; container jobs recheck the workspace at launch and reuse
+owner-keyed, label-verified private cache volumes, even for read-only caches.
+Legacy/operator-only behavior remains unchanged for login-off deployments
+except that enrolled non-operator credentials are fenced as well.
+
+Login-mode host launch deliberately refuses the shared Omnigent bridge. This
+is a guard, not a working private network: per-host topology, scoped host and
+runner credentials, service and peer reachability probes, and the two-owner
+checkout/save/restore journey still require verification before sign-in is
+enabled. Other container-job workspace locator kinds fail closed until their
+human ownership can be verified. Neither the synthetic tests nor the existing
+single-owner deployment establish isolation in a live multi-user deployment.
 
 ## Administrators
 
@@ -528,3 +549,26 @@ a separate audit product. The default installation path does not change.
 | Login off after adoption | Refused until explicitly returned to a single operator. | The switch defaults to off. | Falling back to a single operator whenever the switch is off. |
 | Administrators reading other people's runs | Allowed and recorded. | Any failure must stay diagnosable. | Denied, with diagnosis from host logs only. |
 | Identity provider | Omnigent accounts, with no MoonMind user table of record. | The single-user conversion retired MoonMind's account system and refuses downgrade. | Restoring MoonMind accounts, or a separate auth proxy in front of both services. |
+
+### Staged account bridge and adoption rehearsal
+
+The account-session bridge forwards a single Omnigent browser session cookie
+to the pinned account API, without machine credentials, shared cookie storage,
+redirects, or a cached administrator role. The upstream account ID and creation
+timestamp identify a durable MoonMind owner incarnation. The transactional
+metadata adoption rehearsal requires the designated first administrator, not
+just any administrator, and records the one-time adoption against the new owner
+while preserving existing history.
+
+This is an implementation foundation only. The sign-in form, cookie login,
+session status and logout endpoints are mounted but refuse all requests until
+the live-readiness gate can be qualified. No live adoption procedure exists. The sign-in capability stays false, and
+an accidental enabled gate refuses admission rather than falling back to the
+shared operator. Metadata adoption refuses existing OAuth volumes and native
+Temporal schedules until their migration is implemented and qualified. The
+upstream scoped-token, two-owner isolation, lifecycle, browser journey, and
+managed activation requirements remain open; no live login may be enabled on
+the strength of the disposable metadata tests. Pending account removal can
+fence the affected owner's new sign-ins in the rehearsal, but the actual
+schedule, workflow, secret and profile cleanup, administrator-cookie deletion
+and upstream reconciliation remain to be implemented with qualified isolation.

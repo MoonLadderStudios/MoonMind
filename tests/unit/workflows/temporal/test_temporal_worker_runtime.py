@@ -3820,7 +3820,8 @@ def test_runtime_planner_preserves_github_issue_pr_handoff_instructions():
 
 @pytest.mark.parametrize("ref", ["", "org/repo#7"])
 @pytest.mark.parametrize("preset", ["custom", "issue-implement-work-pr"])
-def test_saved_issue_pr_closure_depends_on_verification(ref, preset):
+@pytest.mark.parametrize("normalized", [False, True])
+def test_saved_issue_pr_closure_depends_on_verification(ref, preset, normalized):
     saved = (
         "Publish so the pull request reliably closes and records the selected issue.\n"
         f"On merge, the required closing keyword closes issue {ref} when the pull "
@@ -3829,6 +3830,15 @@ def test_saved_issue_pr_closure_depends_on_verification(ref, preset):
         f"- a standalone `Closes {ref}` line so GitHub closes the issue only after "
         "the pull request merges\n- tests run"
     )
+    if normalized:
+        resolved_ref = ref or "<owner/repo#number>"
+        saved = (
+            f"- a standalone `Refs {resolved_ref}` line when required acceptance criteria remain "
+            "unverified, including criteria disclosed by a passing verifier. In that case avoid all "
+            "closing directives in the title, body and commit messages, even in negated examples. "
+            f"Use `Closes {resolved_ref}` only when all required criteria are verified. "
+            "Substitute the selected issue in either line.\n- tests run"
+        )
     handoff = {
         "id": "publish",
         "source": {"kind": "preset-derived", "presetSlug": preset},
@@ -3851,6 +3861,8 @@ def test_saved_issue_pr_closure_depends_on_verification(ref, preset):
         assert f"Refs {ref}" in rendered
         assert f"Closes {ref}" in rendered
         assert "when required acceptance criteria remain unverified" in rendered
+        assert "or the issue declares completion-only dependencies" in rendered
+        assert "no completion-only dependency declaration exists" in rendered
         assert "the required closing keyword" not in rendered
         assert "reliably closes" not in rendered
         assert rendered.endswith("- tests run")

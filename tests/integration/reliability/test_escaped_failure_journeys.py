@@ -2340,7 +2340,9 @@ async def test_batch_github_fanout_preserves_checkout_authority_replay(
             # The clone argv ends with branch, source, target, then the
             # repository-local commit identity as positional data.
             relative_target = argv[-3].removeprefix("/work/")
-            (tmp_path / relative_target).mkdir(parents=True)
+            checkout = tmp_path / relative_target
+            checkout.mkdir(parents=True)
+            (checkout / "README.md").write_text("fixture checkout", encoding="utf-8")
         return 0, "", ""
 
     from moonmind.omnigent.harness_platform.stores import DbExecutionPlanStore
@@ -2468,11 +2470,20 @@ async def test_batch_github_fanout_preserves_checkout_authority_replay(
 
         clone_argv, clone_input = captured[0]
         assert materialized["kind"] == "bind"
-        assert clone_argv[-5:-2] == [
+        assert clone_argv[-5:-3] == [
             "main",
             "https://github.com/MoonLadderStudios/MoonMind.git",
-            f"/work/temporal_sandbox/{workspace_id}/repo",
         ]
+        # The clone is private until it succeeds. Its contents must reach
+        # the exact workspace admitted for this child.
+        sandbox = Path("temporal_sandbox") / workspace_id
+        staging = Path(clone_argv[-3]).relative_to("/work")
+        assert staging.is_relative_to(sandbox)
+        assert staging != sandbox / "repo"
+        destination = tmp_path / sandbox / "repo"
+        assert Path(materialized["sourceRef"]) == destination
+        assert (destination / "README.md").read_text(encoding="utf-8") == "fixture checkout"
+        assert not (tmp_path / staging).exists()
         assert 'git check-ref-format --branch "$1"' in " ".join(clone_argv)
         assert clone_input == b"fixture-replay-token"
         assert "ambient-replay-token" not in repr(captured)

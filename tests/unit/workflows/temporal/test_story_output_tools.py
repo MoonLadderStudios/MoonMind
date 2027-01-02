@@ -5885,6 +5885,21 @@ class _AdmittedReader:
         self.fail = fail
         self.disclosure = disclosure
         self.reads: list[tuple[str, str]] = []
+        self.issue_body = ""
+
+    async def get_issue(self, *, repo, issue_number, admitted_workflow_id=""):
+        self.reads.append(("issue", admitted_workflow_id))
+        return {"ok": True, "issue": {"number": issue_number, "body": self.issue_body}}
+
+    async def resolve_github_token(self, _token=None, *, repo, operations=()):
+        return "ghs-test", None
+
+    def _github_headers(self, token):
+        return {"Authorization": f"Bearer {token}"}
+
+    async def _operation_headers(self, token, *, repo, admitted_workflow_id, operation, action):
+        self.reads.append(("prerequisite", admitted_workflow_id))
+        return self._github_headers("ghs-test"), None
 
     async def read_pull_request(self, repository, url, *, admitted_workflow_id=""):
         self.reads.append(("pull_request", admitted_workflow_id))
@@ -5928,6 +5943,33 @@ _MERGED_HANDOFF = {
 
 
 @pytest.mark.asyncio
+async def test_no_diff_exact_target_with_unverified_criterion_cannot_close():
+    reader = _AdmittedReader(_merged_pr())
+    gate = {"verdict": "FULLY_IMPLEMENTED", "validatedRefs": {"acceptance": {
+        "schemaVersion": "acceptance/v1",
+        "subject": {"repository": "acme/repo", "revision": "d" * 40,
+                    "contentDigest": "git-tree:" + "e" * 40},
+        "scope": {"sourceRef": "acme/repo#4", "sourceDigest": "sha256:scope",
+                  "complete": True, "requirementIds": ["AC-1", "AC-2"]},
+        "completionTarget": {"ref": "refs/heads/main", "revision": "d" * 40,
+                             "contentDigest": "git-tree:" + "e" * 40},
+        "evidence": [{"requirementId": "AC-1", "evidenceRefs": ["test:one"]},
+                     {"requirementId": "AC-2", "unverified": {
+                         "reason": "Missing GPU proof", "verifiableBy": "GPU CI"}}],
+        "freshness": {"policy": "content"},
+    }}}
+    result = await story_tools._update_github_issue_status(
+        {"mode": "finalize_after_pr_or_done", "repository": "acme/repo",
+         "issueNumber": 4, "verificationPayload": gate,
+         "previousOutputs": {"push_status": "no_commits"}},
+        github_service_factory=lambda: reader,
+    )
+    assert result.status == "FAILED"
+    assert "AC-2" in result.outputs["remainingEvidence"]
+    assert "sideEffect" not in result.outputs
+
+
+@pytest.mark.asyncio
 async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
     reader = _AdmittedReader(_merged_pr())
 
@@ -5942,7 +5984,77 @@ async def test_post_merge_handoff_reads_every_fact_with_admitted_run() -> None:
         ("disclosure", "mm:parent-run"),
         ("target", "mm:parent-run"),
         ("ancestor", "mm:parent-run"),
+        ("issue", "mm:parent-run"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dependency_state", ["open", "closed", "unknown"])
+async def test_post_merge_completion_dependency_is_reread(monkeypatch, dependency_state):
+    monkeypatch.setattr(story_tools.httpx, "AsyncClient", _FakeHttpClient)
+    reader = _AdmittedReader(_merged_pr(), disclosure="")
+    reader.issue_body = "Completion depends on #5."
+    _fake_issue_entry("acme/repo", 5)["state"] = dependency_state
+
+    result = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+    )
+    if dependency_state == "closed":
+        assert result is None
+    else:
+        assert isinstance(result, story_tools._MergedUnverified)
+        assert result.merge_sha == "c" * 40
+        if dependency_state == "open":
+            assert result.remaining_requirements == (
+                "Prerequisite acme/repo#5 must be satisfied before completion.",
+            )
+        else:
+            assert "unavailable" in result.remaining_evidence
+
+
+@pytest.mark.asyncio
+async def test_no_diff_verified_candidate_cannot_close_with_open_completion_dependency(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(story_tools.httpx, "AsyncClient", _FakeHttpClient)
+    service = _FakeGitHubService()
+    original_payload = _fake_issue_payload_for
+
+    def payload(repository, number):
+        data = original_payload(repository, number)
+        if number == 4:
+            data["body"] = "Completion depends on #5."
+        return data
+
+    monkeypatch.setattr(__import__(__name__, fromlist=["_fake_issue_payload_for"]),
+                        "_fake_issue_payload_for", payload)
+    service.read_repository_target = AsyncMock(return_value={
+        "ref": "refs/heads/main", "revision": "d" * 40,
+        "contentDigest": "git-tree:" + "e" * 40,
+    })
+    gate = {"verdict": "FULLY_IMPLEMENTED", "validatedRefs": {"acceptance": {
+        "schemaVersion": "acceptance/v1",
+        "subject": {"repository": "acme/repo", "revision": "d" * 40,
+                    "contentDigest": "git-tree:" + "e" * 40},
+        "scope": {"sourceRef": "acme/repo#4", "sourceDigest": "sha256:scope",
+                  "complete": True, "requirementIds": ["AC-1"]},
+        "completionTarget": {"ref": "refs/heads/main", "revision": "d" * 40,
+                             "contentDigest": "git-tree:" + "e" * 40},
+        "evidence": [{"requirementId": "AC-1", "evidenceRefs": ["test:one"]}],
+        "freshness": {"policy": "content"},
+    }}}
+    result = await story_tools._update_github_issue_status(
+        {"mode": "finalize_after_pr_or_done", "repository": "acme/repo",
+         "issueNumber": 4, "verificationPayload": gate,
+         "previousOutputs": {"push_status": "no_commits"}},
+        github_service_factory=lambda: service,
+    )
+    assert result.status == "FAILED"
+    assert result.outputs["reasonCode"] == "completion_prerequisite_pending"
+    assert "acme/repo#5" in result.outputs["remainingEvidence"]
+    assert _fake_issue_entry("acme/repo", 4)["state"] == "open"
+    assert service.added_labels == service.removed_labels == []
 
 
 @pytest.mark.asyncio
@@ -5975,10 +6087,11 @@ async def test_post_merge_handoff_retains_unverified_pr_disclosure(
         assert reader.reads[-1] == ("disclosure", "mm:parent-run")
     else:
         # Delivery requires checking the target even if acceptance is pending.
-        assert reader.reads[-1] == ("ancestor", "mm:parent-run")
         if disclosure == "":
+            assert reader.reads[-1] == ("issue", "mm:parent-run")
             assert reason is None
         else:
+            assert reader.reads[-1] == ("ancestor", "mm:parent-run")
             assert isinstance(reason, story_tools._MergedUnverified)
 
 
@@ -6015,6 +6128,22 @@ async def test_post_merge_handoff_checks_new_disclosure_on_unmarked_body() -> No
         pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
     )
     assert isinstance(reason, story_tools._MergedUnverified)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disclosure", [None, ""])
+async def test_retained_review_gap_requires_explicit_current_disclosure(disclosure) -> None:
+    reader = _AdmittedReader(_merged_pr(), disclosure=disclosure)
+    reason = await story_tools._validate_post_merge_issue_handoff(
+        reader, repository="acme/repo", issue_ref="acme/repo#4",
+        pull_request=_MERGED_HANDOFF, admitted_workflow_id="mm:parent-run",
+        retained_requirements=("AC-2: Needs GPU CI",),
+    )
+    if disclosure is None:
+        assert isinstance(reason, story_tools._MergedUnverified)
+        assert reason.remaining_requirements == ("AC-2: Needs GPU CI",)
+    else:
+        assert reason is None
 
 
 @pytest.mark.asyncio
@@ -6111,6 +6240,13 @@ async def test_child_started_workflow_reads_handoff_with_owning_run_connection(
             return httpx.Response(200, json={**_merged_pr(), "body": "Fixes acme/repo#4"})
         if path == "/repos/acme/repo/issues/7/comments":
             return httpx.Response(200, json=[])
+        if path == "/repos/acme/repo/issues/4":
+            return httpx.Response(200, json={"number": 4, "body": "Completion depends on #5."})
+        if path == "/repos/acme/repo/issues/5":
+            return httpx.Response(200, json={
+                "number": 5, "body": "", "title": "Prerequisite", "state": "closed",
+                "html_url": "https://github.com/acme/repo/issues/5", "labels": [],
+            })
         if path.endswith("/commits/refs%2Fheads%2Fmain") or path.endswith(
             "/commits/refs/heads/main"
         ):
@@ -6176,7 +6312,7 @@ async def test_child_started_workflow_reads_handoff_with_owning_run_connection(
         pair == (remediation, resolver)
         for pair in zip(client.described[::2], client.described[1::2])
     )
-    assert [r.url.path.split("/")[4] for r in requests] == ["pulls", "issues", "commits", "compare"]
+    assert [r.url.path.split("/")[4] for r in requests] == ["pulls", "issues", "commits", "compare", "issues", "issues"]
     assert {r.headers["Authorization"] for r in requests} == {"Bearer selected-token-b"}
 
 

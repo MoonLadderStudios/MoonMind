@@ -345,6 +345,7 @@ async def check_prerequisites(
     github_service: GitHubService,
     lookup: PrerequisiteLookup | None = None,
     include_completion: bool = False,
+    admitted_workflow_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve prerequisite state through authenticated GitHub reads only.
 
@@ -374,7 +375,7 @@ async def check_prerequisites(
     lookup = lookup if lookup is not None else PrerequisiteLookup()
     # Keep credentials local to this read batch. Each repository needs its
     # own authorization, even when the references appear in the same issue.
-    tokens: dict[str, str] = {}
+    headers_by_repo: dict[str, dict[str, str]] = {}
     async with httpx.AsyncClient(timeout=30.0) as client:
         for dependency_repo, number, scope in refs:
             key = (dependency_repo.casefold(), number)
@@ -385,12 +386,20 @@ async def check_prerequisites(
                         "GitHub issue selection exceeded the 100-request prerequisite lookup budget; "
                         "select an explicit issue or narrow the issue search."
                     )
-                token = tokens.get(key[0])
-                if not token:
-                    token, error = await github_service.resolve_github_token(
-                        repo=dependency_repo, operations=ISSUE_OPERATIONS
-                    )
-                    if not token:
+                headers = headers_by_repo.get(key[0])
+                if not headers:
+                    if admitted_workflow_id is not None:
+                        headers, error = await github_service._operation_headers(
+                            None, repo=dependency_repo,
+                            admitted_workflow_id=admitted_workflow_id,
+                            operation="read", action="read issue prerequisites",
+                        )
+                    else:
+                        token, error = await github_service.resolve_github_token(
+                            repo=dependency_repo, operations=ISSUE_OPERATIONS
+                        )
+                        headers = github_service._github_headers(token) if token else None
+                    if not headers:
                         prerequisite = f"{dependency_repo}#{number}"
                         message = (
                             f"GitHub prerequisite lookup is unavailable for {prerequisite}: "
@@ -399,12 +408,12 @@ async def check_prerequisites(
                         if key[0] != repository.casefold():
                             raise _ExternalPrerequisiteUnavailable(prerequisite, message)
                         raise PrerequisiteUnavailable(message)
-                    tokens[key[0]] = token
+                    headers_by_repo[key[0]] = headers
                 payload = await _read_prerequisite(
                     client,
                     repository=dependency_repo,
                     number=number,
-                    headers=github_service._github_headers(token),
+                    headers=headers,
                     lookup=lookup,
                 )
                 if (
@@ -781,6 +790,7 @@ _RESERVATION_EXCLUSION_REASONS = {
     "settled_status_retained": "lifecycle_ineligible",
     "operator_hold": "operator_hold",
     "claim_read_failure": "github_evidence_unavailable",
+    "publication_review_pending": "publication_review_pending",
     "claim_actor_unavailable": "github_evidence_unavailable",
     "untrusted_claim_poster": "untrusted_claim_evidence",
     # The comments were read; one just cannot be parsed, so it still reserves.
@@ -843,6 +853,7 @@ _EXCLUSION_PHRASES = {
     "cooling_down": ("cooldown", "cooldown"),
     "author_mismatch": ("author scope", "author scope"),
     "recovery_handoff_missing": ("a missing recovery handoff", "missing recovery handoffs"),
+    "publication_review_pending": ("an accepted PR awaiting status recovery", "accepted PRs awaiting status recovery"),
 }
 
 

@@ -673,6 +673,7 @@ def _native_tool_dispatcher() -> Any:
     from moonmind.workflows.skills.gitlab_merge_request import (
         register_gitlab_merge_request_tool_handler,
     )
+    from moonmind.workflows.skills.github_dispatch import register_github_dispatch_tool_handler
     from moonmind.workflows.skills.ops_diagnostics_execution import (
         register_ops_diagnose_stack_tool_handler,
     )
@@ -693,6 +694,7 @@ def _native_tool_dispatcher() -> Any:
         register_security_assessment_tool_handler,
         register_security_plan_tool_handler,
         register_gitlab_merge_request_tool_handler,
+        register_github_dispatch_tool_handler,
         register_deployment_update_tool_handler,
         register_ops_diagnose_stack_tool_handler,
         register_deployment_overview_tool_handler,

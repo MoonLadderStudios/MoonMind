@@ -5,6 +5,7 @@ maintenance is outside this database/access journey and has its own tests.
 """
 
 import os
+import socket
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -69,10 +70,8 @@ async def lifespan(_app):
 main.app.router.lifespan_context = lifespan
 
 if __name__ == "__main__":
-    uvicorn.run(
-        main.app,
-        host="127.0.0.1",
-        port=int(os.environ["GH4354_PORT"]),
-        proxy_headers=False,
-        log_level="warning",
-    )
+    # The test parent hands off the already-bound loopback socket; Uvicorn
+    # must use that listener rather than open a port another worker can take.
+    with socket.socket(fileno=int(os.environ["GH4354_LISTEN_FD"])) as listener:
+        config = uvicorn.Config(main.app, proxy_headers=False, log_level="warning")
+        uvicorn.Server(config).run(sockets=[listener])

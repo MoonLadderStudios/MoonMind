@@ -209,6 +209,24 @@ class MoonMindContainerJobWorkflow:
             if not self._cancel_requested:
                 await self._project(request, ContainerJobState.ACQUIRING_IMAGE)
                 image = await self._activity("container_job.acquire_image", request)
+                image_waited = False
+                while request.wait_for_capacity and image.capacity_wait and not self._cancel_requested:
+                    image_waited = True
+                    request.message = image.capacity_wait
+                    await self._project(request, ContainerJobState.WAITING_FOR_CAPACITY)
+                    try:
+                        await workflow.wait_condition(
+                            lambda: self._cancel_requested,
+                            timeout=timedelta(seconds=30),
+                        )
+                    except TimeoutError:
+                        # The bounded poll elapsed; recheck capacity before the next acquisition.
+                        pass
+                    if not self._cancel_requested:
+                        await self._project(request, ContainerJobState.ACQUIRING_IMAGE)
+                        image = await self._activity("container_job.acquire_image", request)
+                if image_waited and image.capacity_wait is None:
+                    request.message = None
                 request.resolved_image_ref = image.resolved_image_ref
                 request.image_observation = image.image_observation
             if not self._cancel_requested:

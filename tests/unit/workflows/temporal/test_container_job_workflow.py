@@ -1657,3 +1657,59 @@ async def test_expiry_during_authority_lock_acquisition_cannot_start(
     with pytest.raises(ContainerJobBackendError, match="deadline"):
         await backend.start_container(request)
     assert not any(call.args[0][0] == "start" for call in daemon.await_args_list)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_image_acquisition_waits_for_storage_before_container_creation(monkeypatch, cancel):
+    from moonmind.workflows.temporal.workflows import container_job as module
+
+    job = MoonMindContainerJobWorkflow()
+    calls = []
+    states = []
+    async def execute(name, request):
+        calls.append(name)
+        if name.endswith("acquire_image") and calls.count(name) == 1:
+            return ContainerJobActivityResult(capacityWait="Waiting for local storage headroom")
+        if name.endswith("project_status"):
+            states.append(request.state)
+        return _result_for(name)
+
+    async def wait(*args, **kwargs):
+        assert "container_job.create_container" not in calls
+        if cancel:
+            await job.cancel()
+        else:
+            raise TimeoutError
+
+    monkeypatch.setattr(job, "_activity", execute)
+    monkeypatch.setattr(module.workflow, "wait_condition", wait)
+    result = await job.run(_input().model_dump(mode="json", by_alias=True))
+    assert result["state"] == ("canceled" if cancel else "succeeded")
+    assert "waiting_for_capacity" in states
+    assert calls.count("container_job.acquire_image") == (1 if cancel else 2)
+    assert ("container_job.create_container" in calls) is not cancel
+
+@pytest.mark.asyncio
+async def test_docker_backend_defers_before_any_image_operation(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal.runtime import docker_storage_maintenance as storage
+
+    monkeypatch.setenv("MOONMIND_AGENT_RUNTIME_STORE", str(tmp_path))
+    monkeypatch.setattr(
+        storage, "observe_storage_pressure",
+        lambda: storage.StoragePressureObservation(
+            workspace=storage.DiskUsageSnapshot(1000, 200, 800),
+            host=storage.DiskUsageSnapshot(1000, 1000, 0),
+            host_observation="observed", limiting_filesystem="host",
+            warning=True, critical=True, workspace_critical=False, host_critical=True,
+        ),
+    )
+    runner = AsyncMock(side_effect=AssertionError("Unexpected Docker image operation"))
+    backend = DockerContainerJobBackend(workspace_root=tmp_path, command_runner=runner)
+    monkeypatch.setattr(backend, "_reject_ownership_collision", AsyncMock(return_value=None))
+    request = _activity_request(_input())
+    request.resolved_workspace_ref = str(tmp_path)
+    request.wait_for_capacity = True
+
+    result = await backend.acquire_image(request)
+    assert result.capacity_wait and "host free bytes=0" in result.capacity_wait
+    runner.assert_not_awaited()

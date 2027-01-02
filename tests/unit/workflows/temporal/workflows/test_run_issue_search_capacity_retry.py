@@ -67,6 +67,7 @@ async def _run_native_search_stage(
     retry_enabled=True,
     failure_mode="FAIL_FAST",
     independent_after_search=False,
+    storage_probe=None,
 ):
     """Exercise the production plan loop and tool, replacing only its boundaries."""
     nodes = [_node(), _node("after-search", tool_name="repo.noop")]
@@ -80,6 +81,8 @@ async def _run_native_search_stage(
     workflow._issue_search_capacity_retry_enabled = retry_enabled
 
     def patched(patch_id):
+        if patch_id == "run-preclaim-storage-pressure-v1":
+            return storage_probe is not None
         return patch_id in {
             run_module.RUN_TOOL_RUNTIME_SELECTION_CONTEXT_PATCH,
             run_module.RUN_PAUSE_SAFE_BOUNDARIES_PATCH,
@@ -95,6 +98,8 @@ async def _run_native_search_stage(
         )
 
     async def activity(activity_type, payload, **_kwargs):
+        if activity_type == "agent_runtime.storage_pressure":
+            return storage_probe()
         if activity_type == "artifact.create":
             return {"artifact_id": "art:sha256:fixture-report"}
         assert activity_type == "mm.skill.execute"
@@ -617,3 +622,53 @@ def test_verified_no_commit_projects_objective_success_with_replay_safety(
     monkeypatch.setattr(run_module.workflow, "upsert_memo", memos.append)
     workflow._update_memo()
     assert memos[-1]["objectiveOutcome"] == expected
+
+@pytest.mark.asyncio
+async def test_storage_gate_never_calls_claim_until_available(mock_run_workflow, monkeypatch):
+    calls = []
+    observations = iter([{"critical": True, "hostFreeBytes": 0}, {"critical": False}])
+    async def activity(name, payload, **kwargs):
+        calls.append(name)
+        if name == "agent_runtime.storage_pressure":
+            return next(observations)
+        return {"status": "COMPLETED", "outputs": {"issueNumber": 3970}}
+
+    monkeypatch.setattr(run_module.workflow, "patched", lambda patch: True)
+    monkeypatch.setattr(run_module.workflow, "execute_activity", activity)
+    route = run_module.DEFAULT_ACTIVITY_CATALOG.resolve_activity("mm.skill.execute")
+    payload = _execute_payload()
+    result = await mock_run_workflow._execute_issue_search_with_storage_gate(
+        TOOL_NAME, route, payload, None,
+    )
+    assert result["outputs"]["reasonCode"] == "local_storage_pressure"
+    assert calls == ["agent_runtime.storage_pressure"]
+    result = await mock_run_workflow._execute_issue_search_with_storage_gate(
+        TOOL_NAME, route, payload, None,
+    )
+    assert result["outputs"]["issueNumber"] == 3970
+    assert calls == ["agent_runtime.storage_pressure", "agent_runtime.storage_pressure", "mm.skill.execute"]
+
+@pytest.mark.asyncio
+async def test_native_search_waits_for_disk_without_claim_then_claims_once(
+    journey, manager, mock_run_workflow, monkeypatch,
+):
+    github, service, _sessions = journey
+    manager["state"] = gate._manager_state(gate._profile())
+    storage = {"critical": True, "hostFreeBytes": 0, "workspaceFreeBytes": 200 << 30}
+    async def release_disk(predicate, *, timeout=None, **kwargs):
+        assert not predicate()
+        assert github["posts"] == 0
+        assert await tools.IssueClaimStore().get(OWNER) is None
+        assert mock_run_workflow._waiting_reason == "host_capacity"
+        storage["critical"] = False
+        raise TimeoutError
+
+    calls = await _run_native_search_stage(
+        monkeypatch, mock_run_workflow, service, wait=release_disk,
+        storage_probe=lambda: storage.copy(),
+    )
+    assert github["posts"] == 1
+    receipt = await tools.IssueClaimStore().get(OWNER)
+    assert receipt is not None and receipt.confirmed
+    assert len(calls) == 2
+    assert mock_run_workflow._publish_context["capacityWait"]["retryCount"] == 1

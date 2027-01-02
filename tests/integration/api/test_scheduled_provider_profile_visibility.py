@@ -15,9 +15,25 @@ from temporalio.common import SearchAttributeKey
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
-from api_service.db.models import Base, ManagedAgentProviderProfile
+from api_service.db import base
+from api_service.db.models import (
+    Base,
+    ManagedAgentProviderProfile,
+    ProviderCredentialSource,
+    ProviderProfileAuthState,
+    RuntimeMaterializationMode,
+)
 from api_service.services.recurring_workflows_service import RecurringWorkflowsService
 from moonmind.config.settings import settings
+from moonmind.provider_profiles.isolation_policy import derive_isolation_policy
+from moonmind.security.acting_owner import acting_owner
+from moonmind.workflows.temporal.activities.omnigent_activities import (
+    omnigent_admit_scheduled_occurrence_plan_activity,
+)
+from moonmind.workflows.temporal.artifacts import (
+    LocalTemporalArtifactStore,
+    TemporalArtifactService,
+)
 from moonmind.workflows.executions.provider_profile_projection import (
     PROVIDER_PROFILE_MEMO_KEY,
     PROVIDER_PROFILE_SEARCH_ATTRIBUTE,
@@ -25,7 +41,10 @@ from moonmind.workflows.executions.provider_profile_projection import (
     provider_profile_state_token,
 )
 from moonmind.workflows.temporal.client import TemporalClientAdapter
-from moonmind.workflows.temporal.workflows.run import MoonMindUserWorkflow
+from moonmind.workflows.temporal.workflows.run import (
+    DEFAULT_ACTIVITY_CATALOG,
+    MoonMindUserWorkflow,
+)
 from tests.helpers.temporal_visibility import register_deployment_search_attributes
 from tests.integration.api import (
     test_execution_list_provider_profile_visibility as profile_visibility,
@@ -93,12 +112,25 @@ async def test_schedule_admission_records_profile_and_preserves_history_4640(
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'schedules.db'}")
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(base, "async_session_maker", sessions)
+    monkeypatch.setattr(
+        TemporalArtifactService, "_build_store_from_settings",
+        staticmethod(lambda: LocalTemporalArtifactStore(tmp_path / "artifacts")),
+    )
     try:
         async with await WorkflowEnvironment.start_local(
             dev_server_existing_path=shutil.which("temporal")
-        ) as env, async_sessionmaker(engine, expire_on_commit=False)() as session:
+        ) as env, sessions() as session:
             await register_deployment_search_attributes(env)
             client = env.client
+
+            async def local_client(self):
+                return client
+
+            # The real readiness Activity re-reads the original scheduled
+            # start and credential owner, using only this local environment.
+            monkeypatch.setattr(TemporalClientAdapter, "get_client", local_client)
             adapter = TemporalClientAdapter(client)
             # Route the real action to this isolated worker queue only.
             monkeypatch.setattr(
@@ -112,32 +144,50 @@ async def test_schedule_admission_records_profile_and_preserves_history_4640(
             if selection != "not_applicable":
                 parameters["targetRuntime"] = "codex_cli"
             if selection == "recorded":
+                isolation = derive_isolation_policy(
+                    runtime_id="codex_cli", provider_id="openai",
+                    authentication_method="api_key", credential_source="secret_ref",
+                    runtime_materialization_mode="api_key_env",
+                )
+                assert isolation is not None
                 session.add(
                     ManagedAgentProviderProfile(
                         profile_id="scheduled-account",
+                        owner_id=str(owner),
+                        capacity_scope_ref="provider-profile:scheduled-account",
                         runtime_id="codex_cli",
                         provider_id="openai",
                         account_label="Scheduled work",
+                        credential_source=ProviderCredentialSource.SECRET_REF,
+                        runtime_materialization_mode=RuntimeMaterializationMode.API_KEY_ENV,
+                        secret_refs={"openai_api_key": "env://OPENAI_API_KEY"},
+                        env_template={"OPENAI_API_KEY": {"from_secret_ref": "openai_api_key"}},
+                        clear_env_keys=list(isolation.keys),
+                        enabled=True,
+                        auth_state=ProviderProfileAuthState.CONNECTED,
+                        max_parallel_runs=1,
+                        cooldown_after_429_seconds=30,
                     )
                 )
                 await session.flush()
                 parameters["profileId"] = "scheduled-account"
-            definition = await service.create_definition(
-                name="Recorded schedule",
-                description=None,
-                enabled=True,
-                schedule_type="cron",
-                cron="59 23 * * *",
-                timezone="UTC",
-                scope_type="personal",
-                scope_ref=None,
-                owner_user_id=owner,
-                target={
-                    "workflowType": "MoonMind.UserWorkflow",
-                    "initialParameters": parameters,
-                },
-                policy={},
-            )
+            with acting_owner(str(owner)):
+                definition = await service.create_definition(
+                    name="Recorded schedule",
+                    description=None,
+                    enabled=True,
+                    schedule_type="cron",
+                    cron="59 23 * * *",
+                    timezone="UTC",
+                    scope_type="personal",
+                    scope_ref=None,
+                    owner_user_id=owner,
+                    target={
+                        "workflowType": "MoonMind.UserWorkflow",
+                        "initialParameters": parameters,
+                    },
+                    policy={},
+                )
             if legacy_admission:
 
                 async def retain_pre_upgrade_action(update_input):
@@ -179,14 +229,38 @@ async def test_schedule_admission_records_profile_and_preserves_history_4640(
                 monkeypatch.setattr(
                     MoonMindUserWorkflow, "_run_execution_stage", no_agent_launch
                 )
+            admission_route = DEFAULT_ACTIVITY_CATALOG.resolve_activity(
+                "omnigent.admit_scheduled_occurrence_plan"
+            )
             async with Worker(
+                client,
+                task_queue=admission_route.task_queue,
+                activities=[omnigent_admit_scheduled_occurrence_plan_activity],
+            ), Worker(
                 client,
                 task_queue=_LAUNCH_TASK_QUEUE,
                 workflows=[MoonMindUserWorkflow, _GrantedProfileAgentRun],
                 workflow_runner=UnsandboxedWorkflowRunner(),
             ):
-                await run.result()
+                async with asyncio.timeout(30):
+                    await run.result()
                 history = await run.fetch_history()
+            if selection == "recorded":
+                scheduled = [
+                    event.event_id for event in history.events
+                    if event.activity_task_scheduled_event_attributes.activity_type.name
+                    == "omnigent.admit_scheduled_occurrence_plan"
+                ]
+                assert len(scheduled) == 1
+                completed = [
+                    event.activity_task_completed_event_attributes
+                    for event in history.events
+                    if event.activity_task_completed_event_attributes.scheduled_event_id
+                    == scheduled[0]
+                ]
+                assert len(completed) == 1
+                decision = (await client.data_converter.decode(completed[0].result.payloads))[0]
+                assert decision["disposition"] == "recorded"
             usable = await _detect_optional_temporal_search_attributes(client)
             filters = (
                 [("providerProfileIn", "scheduled-account")]
@@ -226,7 +300,8 @@ async def test_schedule_admission_records_profile_and_preserves_history_4640(
                     )
                     is None
                 )
-                await service._ensure_schedule_action_current(definition)
+                with acting_owner(str(owner)):
+                    await service._ensure_schedule_action_current(definition)
                 repaired = await _trigger(client, definition.temporal_schedule_id)
                 assert (
                     await (await repaired.describe()).memo_value(
@@ -247,7 +322,8 @@ async def test_schedule_admission_records_profile_and_preserves_history_4640(
                 )
                 profile.account_label = "Renamed scheduled work"
                 await session.flush()
-                await service.update_definition(definition, name="Updated schedule")
+                with acting_owner(str(owner)):
+                    await service.update_definition(definition, name="Updated schedule")
                 renamed = await _trigger(client, definition.temporal_schedule_id)
                 assert (
                     await (await renamed.describe()).memo_value(

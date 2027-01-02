@@ -5,13 +5,15 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from moonmind.security.operator_admission import OperatorAdmission
+from moonmind.security.operator_admission import OperatorAdmission, login_mode_enabled
 
 
 def is_instance_operator(access: Any) -> bool:
     """Whether the caller may manage every instance resource."""
 
-    return isinstance(access, OperatorAdmission)
+    return isinstance(access, OperatorAdmission) and (
+        not login_mode_enabled() or access.is_admin
+    )
 
 
 def access_principal(access: Any) -> str:

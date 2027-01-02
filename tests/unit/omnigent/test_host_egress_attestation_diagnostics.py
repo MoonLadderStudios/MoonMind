@@ -75,3 +75,22 @@ async def test_unexpected_profile_still_reports_the_selected_reference() -> None
     assert excinfo.value.code == HarnessPlatformFailure.OMNIGENT_HOST_LAUNCH_FAILED
     assert "some-other-profile@1" in message
     assert OMNIGENT_EGRESS_PROFILE.ref in message
+
+
+@pytest.mark.asyncio
+async def test_login_cannot_attest_shared_host_network(monkeypatch):
+    monkeypatch.setattr(
+        "moonmind.omnigent.host_services.egress.login_mode_enabled", lambda: True
+    )
+
+    async def not_safe(**_kwargs):
+        pytest.fail("shared bridge attestation must not run in login mode")
+
+    monkeypatch.setattr(
+        "moonmind.omnigent.host_services.egress.attest_docker_egress", not_safe
+    )
+    service = OmnigentEgressService(backend=_Backend(), artifacts=_Artifacts())
+    with pytest.raises(HarnessPlatformError, match="isolated host network"):
+        await service.attest(
+            request=object(), launch_policy=_LaunchPolicy(OMNIGENT_EGRESS_PROFILE.ref)
+        )

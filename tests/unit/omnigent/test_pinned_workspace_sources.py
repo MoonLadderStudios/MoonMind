@@ -136,7 +136,7 @@ def test_api_preserves_existing_abbreviated_commit_for_native_owner():
 @pytest.mark.parametrize("existing", ["absent", "empty-directory", "file", "symlink"])
 def test_pin_promotion_never_replaces_a_destination(tmp_path, existing):
     from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
-    from moonmind.omnigent.host_services.workspace import _promote_absent_pinned_checkout
+    from moonmind.omnigent.host_services.workspace import _promote_absent_checkout
 
     stage = tmp_path / "stage"
     stage.mkdir()
@@ -149,12 +149,12 @@ def test_pin_promotion_never_replaces_a_destination(tmp_path, existing):
     elif existing == "symlink":
         destination.symlink_to(tmp_path / "missing")
     if existing == "absent":
-        _promote_absent_pinned_checkout(stage, destination)
+        _promote_absent_checkout(stage, destination)
         assert (destination / "input").read_text() == "verified pin"
         assert not stage.exists()
     else:
         with pytest.raises(HarnessPlatformError):
-            _promote_absent_pinned_checkout(stage, destination)
+            _promote_absent_checkout(stage, destination)
         assert (stage / "input").read_text() == "verified pin"
         if existing == "empty-directory":
             assert list(destination.iterdir()) == []
@@ -183,7 +183,10 @@ def test_initial_pinned_branch_never_selects_newer_existing_branch_tip(tmp_path)
         initial_commit_sha=pin,
     )
     script = argv[argv.index("-ceu") + 1]
-    subprocess.run(["sh", "-ceu", script, "--", str(tmp_path), "main", "initialize", pin], check=True)
+    subprocess.run(
+        ["sh", "-ceu", script, "--", str(tmp_path), "main", "initialize", pin],
+        check=True, cwd=tmp_path,
+    )
     assert git("rev-parse", "HEAD") == pin
     assert git("symbolic-ref", "--short", "HEAD") == "main"
 
@@ -199,7 +202,6 @@ async def test_pinned_fetch_failure_uses_bounded_retry_and_original_diagnostic(
     import shutil
     import subprocess
     import sys
-    from pathlib import Path
 
     from moonmind.omnigent.host_services import workspace
     from moonmind.omnigent.harness_platform.failures import HarnessPlatformError
@@ -243,10 +245,11 @@ async def test_pinned_fetch_failure_uses_bounded_retry_and_original_diagnostic(
             handoffs.append(argv)
             return 0, '', ''
         args = list(argv[argv.index('--') + 1:])
-        args[1:3] = [str(remote), str(tmp_path / 'candidate')]
+        args[1:3] = [str(remote), str(tmp_path / args[2].removeprefix('/work/'))]
         result = subprocess.run(
             ['/bin/sh', '-ceu', argv[argv.index('-ceu') + 1], '--', *args],
-            input='', capture_output=True, text=True,
+            # Run outside the caller's Git worktree, like the daemon container.
+            cwd=tmp_path, input='', capture_output=True, text=True,
             env={**os.environ, 'PATH': f'{tools}{os.pathsep}{os.environ["PATH"]}'},
         )
         return result.returncode, result.stdout, result.stderr
@@ -256,11 +259,12 @@ async def test_pinned_fetch_failure_uses_bounded_retry_and_original_diagnostic(
     materializer = workspace.OmnigentWorkspaceMaterializer(
         command_runner=daemon, workspace_root=tmp_path, workspace_volume='agent_workspaces',
     )
-    kwargs = dict(rel=Path('candidate'), source='https://github.com/owner/repo.git',
-                  branch=branch, token=b'', runtime_uid=os.getuid(), runtime_gid=os.getgid(), commit_sha=pin)
+    kwargs = dict(staging=tmp_path, source='https://github.com/owner/repo.git',
+                  branch=branch, token=b'', runtime_uid=os.getuid() or 1000,
+                  runtime_gid=os.getgid() or 1000, commit_sha=pin)
     if failure in {'transient-once', 'partial-clone'}:
-        await materializer._clone_into_volume(**kwargs)
-        current = subprocess.check_output(['git', '-C', str(tmp_path / 'candidate'), 'rev-parse', 'HEAD'], text=True).strip()
+        candidate = await materializer._clone_into_volume(**kwargs)
+        current = subprocess.check_output(['git', '-C', str(candidate), 'rev-parse', 'HEAD'], text=True).strip()
         assert current == pin
         assert delays == [2]
         assert len(handoffs) == 1

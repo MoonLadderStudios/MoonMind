@@ -342,12 +342,15 @@ async def omnigent_admit_scheduled_occurrence_plan_activity(
             ).admit_occurrence_execution_plan(
                 workflow_id=workflow_id,
                 initial_parameters=initial_parameters,
+                **({"scheduled_for": datetime.fromisoformat(str(payload["scheduledFor"]))} if payload.get("scheduledFor") else {}),
             )
         except AssessmentAuthorizationDenied as exc:
             raise ApplicationError(str(exc), type="AssessmentAuthorizationDenied", non_retryable=True) from exc
         # Recorded-plan reuse may not otherwise mutate this caller-owned
         # transaction. Preserve its verified saved-revision input grants.
         await db_session.commit()
+    if admitted.get("disposition") == "deferred":
+        return admitted
     # Temporal starts occurrences outside API admission. Commit their exact
     # input grants before planning under the Activity's actual execution.
     if admitted.get("omnigentExecutionPlan") or initial_parameters.get("omnigentExecutionPlan"):

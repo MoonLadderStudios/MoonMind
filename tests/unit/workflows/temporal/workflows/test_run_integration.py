@@ -48,6 +48,7 @@ from moonmind.workflows.temporal.workflows.run import (
     RUN_REMEDIATION_ISSUE_AUTHORITY_CONTINUATION_PATCH,
     RUN_RETIRED_DOC_RECONCILIATION_SKIP_PATCH,
     RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH,
+    RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH,
     RUN_RUNTIME_EXECUTION_CAPABILITIES_PATCH,
     RUN_AGENT_RUNTIME_RETRY_CLASSIFICATION_PATCH,
     RUN_SLOT_CONTINUITY_PATCH,
@@ -875,6 +876,7 @@ async def test_run_execution_stage_skips_retired_doc_reconciliation_step(
         ("NOT_IMPLEMENTED", True, False),
         (None, True, False),
         ("PARTIALLY_IMPLEMENTED", False, True),
+        ("FULLY_IMPLEMENTED", False, True),
     ],
     ids=[
         "assessed-complete",
@@ -882,6 +884,7 @@ async def test_run_execution_stage_skips_retired_doc_reconciliation_step(
         "not-implemented",
         "no-verdict",
         "legacy-replay",
+        "legacy-assessed-complete",
     ],
 )
 async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
@@ -901,6 +904,9 @@ async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
             "assessmentVerdict": assessment_verdict,
             "assessmentArtifactRef": "art_assessment",
         }
+    monkeypatch.setattr(
+        mock_run_workflow, "_resolve_agent_node_skillset_ref", AsyncMock(return_value=None)
+    )
 
     async def fake_execute_activity(
         activity_type: str,
@@ -911,11 +917,22 @@ async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
         return _mock_plan_payload(
             [
                 {
+                    "id": "implement",
+                    "tool": {"type": "agent_runtime", "name": "openclaw"},
+                    "inputs": {
+                        "instructions": "Implement the issue.",
+                        "source": {"kind": "preset-derived", "presetSlug": "issue-implement-work-pr"},
+                        "repositoryOperation": "write",
+                        "skill": {"id": "auto"},
+                    },
+                },
+                {
                     "id": "verify",
                     "tool": {"type": "agent_runtime", "name": "openclaw"},
                     "inputs": {
                         "title": "Verify implementation",
                         "instructions": "Verify the candidate.",
+                        "selectedSkill": "moonspec-verify",
                         "annotations": {
                             "requiresAssessmentVerdict": "FULLY_IMPLEMENTED"
                         },
@@ -956,7 +973,10 @@ async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
         run_workflow_module.workflow,
         "patched",
         lambda patch_id: (
-            gate_patch_enabled and patch_id == RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH
+            gate_patch_enabled and patch_id in {
+                RUN_ASSESSMENT_GATED_STEP_SKIP_PATCH,
+                RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH,
+            }
         ),
     )
     monkeypatch.setattr(
@@ -972,14 +992,216 @@ async def test_run_execution_stage_gates_verify_step_on_initial_assessment(
     assert mock_run_workflow._step_ledger_row_for("final-status")["status"] == (
         "completed"
     )
+    skip_implementation = gate_patch_enabled and assessment_verdict == "FULLY_IMPLEMENTED"
+    assert mock_run_workflow._step_ledger_row_for("implement")["status"] == (
+        "skipped" if skip_implementation else "completed"
+    )
+    assert len(launched) == 2 + int(verify_runs) - int(skip_implementation)
     if verify_runs:
-        assert len(launched) == 2
         assert verify_row["status"] == "completed"
     else:
-        assert len(launched) == 1
         assert verify_row["status"] == "skipped"
         assert "FULLY_IMPLEMENTED" in verify_row["summary"]
         assert (assessment_verdict or "no verdict") in verify_row["summary"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider,current,confirmed",
+    [
+        ("github", True, True),
+        ("jira", True, True),
+        ("jira", True, False),
+        ("github", False, True),
+        ("jira", False, True),
+    ],
+    ids=["github", "jira", "unconfirmed-jira", "retained-github", "retained-jira"],
+)
+async def test_verified_issue_on_target_finishes_without_a_pr(
+    mock_run_workflow, monkeypatch, unverified_publication_gate, provider, current, confirmed,
+):
+    """The trusted status tool confirms landing even without a publisher step."""
+    from moonmind.workflows.skills.tool_definitions import default_registry_tool_payload
+
+    owner = mock_run_workflow
+    owner._canonical_no_commit_outcome_enabled = True
+    owner._assessment_context = {
+        "assessmentVerdict": "FULLY_IMPLEMENTED",
+        "assessmentArtifactRef": "art_assessment",
+    }
+    gate = unverified_publication_gate
+    binding = gate["validatedRefs"]["acceptance"]
+    binding["completionTarget"].update(revision="abc", contentDigest="git-tree:abc")
+    binding["evidence"][1] = {"requirementId": "AC-2", "evidenceRefs": ["test:ac-2"]}
+    if current and provider == "github":
+        expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+        binding["freshness"]["validUntil"] = expiry.isoformat()
+    if provider == "jira":
+        binding["scope"]["sourceRef"] = "EX-7"
+    status_tool = f"{provider}.update_issue_status"
+    registry = {"tools": [default_registry_tool_payload(name=status_tool)]}
+    parameters = {"publishMode": "pr", "mergeAutomation": {"enabled": True}}
+    if provider == "jira":
+        parameters["workflow"] = {"appliedStepTemplates": [{
+            "slug": "jira-implement",
+            "composition": {"includes": [
+                {"slug": "issue-implement-assessment"}, {"slug": "issue-implement-work-pr"},
+            ]},
+        }]}
+    nodes = [
+        _openclaw_node("implement", issueImplementRole="issue-implementation"),
+        {
+            "id": "verify",
+            "tool": {"type": "agent_runtime", "name": "openclaw"},
+            "inputs": {
+                "instructions": "Verify the issue.",
+                "repositoryOperation": "read",
+                "selectedSkill": "moonspec-verify",
+            },
+        },
+        _openclaw_node("publish", issueImplementRole="pull-request-handoff"),
+        {
+            "id": "finalize",
+            "tool": {"type": "skill", "name": status_tool},
+            "inputs": {
+                "mode": "finalize_after_pr_or_done",
+                "annotations": (
+                    {"issueImplementRole": "code-review-handoff"} if provider == "github"
+                    else {"jiraImplementRole": "final-transition"}
+                ),
+            },
+        },
+    ]
+    calls = []
+
+    async def activity(name, payload, **kwargs):
+        if name == "artifact.read":
+            if _normalize_payload(payload)["artifact_ref"] == _REGISTRY_SNAPSHOT_REF:
+                return json.dumps(registry).encode()
+            plan = json.loads(_mock_plan_payload(nodes, edges=[
+                {"from": "implement", "to": "verify"},
+                {"from": "verify", "to": "publish"},
+                {"from": "publish", "to": "finalize"},
+            ]))
+            plan["metadata"]["registry_snapshot"]["digest"] = run_workflow_module.compute_registry_digest(
+                skills=run_workflow_module.parse_tool_registry(registry),
+            )
+            return json.dumps(plan).encode()
+        assert name == "mm.tool.execute"
+        calls.append(name)
+        previous = payload["invocation_payload"]["inputs"]["previousOutputs"]
+        assert previous["moonSpecVerify"]["verdict"] == "FULLY_IMPLEMENTED"
+        assert not previous.get("pullRequestUrl")
+        if provider == "github":
+            if current:
+                # The live check passed before the close. The receipt can
+                # arrive after that evidence's freshness window has ended.
+                assert run_workflow_module.workflow.now() < expiry
+                monkeypatch.setattr(run_workflow_module.workflow, "now", lambda: expiry)
+            outputs = {
+                "confirmedState": "closed",
+                "mutationOutcome": "applied",
+                "sideEffect": {
+                    "operation": "github.issue.close",
+                    "kind": "github",
+                    "effectClass": "external_non_idempotent",
+                },
+            }
+        else:
+            outputs = {"issueKey": "EX-7", "targetStatus": "Done"}
+            if confirmed:
+                outputs.update(confirmedStatus={"name": "DONE ✅"}, decision="already_satisfied")
+            else:
+                outputs.update(decision="transitioned_unverified", summary="Readback unavailable")
+        return {"status": "COMPLETED", "outputs": outputs}
+
+    async def agent(*args, **kwargs):
+        if not current and not calls:
+            calls.append("implement")
+            return {"summary": "No implementation needed."}
+        if "verify" not in calls:
+            calls.append("verify")
+            summary = "Verified."
+            if current and provider == "github":
+                summary = "Implemented in https://github.com/org/repo/pull/123 last year."
+            return {"summary": summary, "metadata": {"moonSpecVerify": gate}}
+        calls.append("publish")
+        return {"summary": "No new work.", "metadata": {"push_status": "no_commits"}}
+
+    def patched(key):
+        if key == RUN_VERIFIED_ISSUE_NO_COMMIT_PATCH:
+            return current
+        return _all_patches_except_empty_skillset(key) and key not in {
+            run_workflow_module.RUN_FETCH_PROFILE_SNAPSHOTS_PATCH,
+            run_workflow_module.RUN_RESILIENCE_POLICY_PATCH,
+        }
+
+    monkeypatch.setattr(run_workflow_module.workflow, "patched", patched)
+    monkeypatch.setattr(run_workflow_module.workflow, "execute_activity", activity)
+    monkeypatch.setattr(run_workflow_module.workflow, "execute_child_workflow", agent)
+    monkeypatch.setattr(owner, "_resolve_agent_node_skillset_ref", AsyncMock(return_value=None))
+    monkeypatch.setattr(owner, "_record_step_execution_manifest", AsyncMock())
+    await owner._run_execution_stage(parameters=parameters, plan_ref="plan")
+    status, message, failed = owner._determine_publish_completion(parameters=parameters)
+    if not current:
+        assert calls == ["implement", "verify", "publish", "mm.tool.execute"]
+        assert failed and status == "failed"
+        return
+    if not confirmed:
+        assert calls == ["verify", "mm.tool.execute"]
+        assert failed and status == "failed"
+        assert "Readback unavailable" in message
+        assert owner._step_ledger_row_for("finalize")["status"] == "failed"
+        assert not owner._has_no_commit_publish_evidence()
+        return
+    assert (status, failed) == ("no_commit", False), message
+    assert calls == ["verify", "mm.tool.execute"]
+    assert owner._step_ledger_row_for("implement")["status"] == "skipped"
+    assert owner._step_ledger_row_for("publish")["status"] == "skipped"
+    assert owner._step_ledger_row_for("finalize")["status"] == "completed"
+    summary = await _finalize_and_capture_summary(monkeypatch, owner, parameters=parameters)
+    assert summary["finishOutcome"]["code"] == "NO_COMMIT"
+    assert summary["publish"]["status"] == "skipped"
+    assert summary["publish"]["reasonCode"] == "no_commit"
+    assert summary["publish"]["commitCreated"] is False
+    assert summary["publish"]["prUrl"] is None
+    assert summary["publish"]["branchPushed"] is False
+    if provider == "github":
+        assert summary["sideEffects"][0]["kind"] == "github"
+
+
+@pytest.mark.parametrize(
+    "case", ["candidate-only", "pushed", "existing-pr", "degraded", "missing-verification"]
+)
+def test_issue_pr_handoff_requires_verified_target_without_pending_publication(
+    mock_run_workflow, monkeypatch, unverified_publication_gate, case,
+):
+    owner = mock_run_workflow
+    monkeypatch.setattr(run_workflow_module.workflow, "patched", lambda _: True)
+    owner._assessment_context = {
+        "assessmentVerdict": "FULLY_IMPLEMENTED",
+        "assessmentArtifactRef": "art_assessment",
+    }
+    gate = unverified_publication_gate
+    if case != "candidate-only":
+        binding = gate["validatedRefs"]["acceptance"]
+        binding["completionTarget"].update(revision="abc", contentDigest="git-tree:abc")
+    if case != "missing-verification":
+        owner._publish_context["moonSpecGate"] = gate
+    if case == "degraded":
+        gate["degraded"] = True
+    elif case == "pushed":
+        owner._publish_context["acceptedPublishedHead"] = {"branch": "work", "headSha": "abc"}
+    elif case == "existing-pr":
+        owner._publish_context["pullRequestUrl"] = "https://github.com/org/repo/pull/7"
+    assert owner._issue_no_commit_skip_reason(
+        _openclaw_node("publish", issueImplementRole="pull-request-handoff"),
+        {
+            "tool": {"type": "skill", "name": "github.update_issue_status"},
+            "inputs": {"mode": "finalize_after_pr_or_done"},
+        },
+        publish_mode="pr",
+    ) is None
 
 
 @pytest.mark.asyncio
@@ -7402,6 +7624,7 @@ def test_omnigent_publication_handoff_restores_implementation_without_remediatio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("completion_declared", [False, True])
 @pytest.mark.parametrize("unverified, current", [(False, True), (True, True), (True, False)])
 async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_head(
     mock_run_workflow: MoonMindRunWorkflow,
@@ -7409,7 +7632,14 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
     unverified_publication_gate,
     unverified: bool,
     current: bool,
+    completion_declared: bool,
 ) -> None:
+    if completion_declared:
+        mock_run_workflow._trusted_issue_context = {
+            "trustedSource": "moonmind.github.get_issue",
+            "issue": {"repository": "MoonLadderStudios/MoonMind", "number": 3815,
+                      "body": "Completion depends on #3814."},
+        }
     if unverified:
         mock_run_workflow._publish_context["moonSpecGate"] = unverified_publication_gate
     monkeypatch.setattr(
@@ -7486,6 +7716,7 @@ async def test_issue_implement_status_handoff_creates_pr_from_accepted_remote_he
     assert "MoonLadderStudios/MoonMind#3815" in payload["title"]
     if unverified and current:
         assert "Needs a GPU render host" in payload["body"]
+    if (unverified and current) or completion_declared:
         assert "Closes MoonLadderStudios/MoonMind#3815" not in payload["body"]
         assert "fix #17" not in payload["body"]
         assert payload["body"].splitlines()[-1] == "Refs MoonLadderStudios/MoonMind#3815"
@@ -10486,6 +10717,32 @@ async def test_reused_issue_pr_synchronizes_current_unverified_criteria(
     assert payload["prUrl"] == url
     assert ("AC-2" in payload["section"]) is unverified
     assert "AC-1" not in payload["section"]
+
+
+@pytest.mark.parametrize("unverified", [True, False])
+def test_issue_publication_handoff_preserves_unverified_requirement(
+    mock_run_workflow, monkeypatch, unverified_publication_gate, unverified,
+):
+    workflow = mock_run_workflow
+    monkeypatch.setattr(
+        run_workflow_module.workflow, "patched", _all_patches_except_empty_skillset
+    )
+    if not unverified:
+        row = unverified_publication_gate["validatedRefs"]["acceptance"]["evidence"][1]
+        row.pop("unverified")
+        row["evidenceRefs"] = ["test:ac-2"]
+    unverified_publication_gate["validatedRefs"]["acceptance"]["subject"]["revision"] = "a" * 40
+    workflow._publish_context["moonSpecGate"] = unverified_publication_gate
+    link = "https://github.com/org/repo/pull/7"
+    result = workflow._issue_pr_remaining_requirements(link)
+    if unverified:
+        assert result["prUrl"] == link
+        assert result["remainingRequirements"] == [
+            "AC-2: Needs a GPU render host. Verifiable by: the repository's GPU CI lane"
+        ]
+        assert result["prHead"] == unverified_publication_gate["validatedRefs"]["acceptance"]["subject"]["revision"]
+    else:
+        assert result == {}
 
 
 @pytest.mark.asyncio

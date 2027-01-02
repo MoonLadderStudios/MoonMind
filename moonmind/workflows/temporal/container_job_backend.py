@@ -86,7 +86,9 @@ from moonmind.schemas.workspace_locator_models import (
     ManagedWorkspaceLocator,
     SandboxWorkspaceLocator,
 )
-from moonmind.security.acting_owner import acting_for_run
+from moonmind.security.acting_owner import acting_for_run, workflow_owner_id
+from moonmind.security.operator_admission import login_mode_enabled
+from moonmind.security.resource_owner import OPERATOR_OWNER_ID, names_owner
 from moonmind.security.cloud_assessments import (
     CloudImage,
     summarize_cloud_assessment,
@@ -192,6 +194,8 @@ from moonmind.workflows.temporal.runtime.registry_auth_resolve import (
 )
 from moonmind.workflows.temporal.runtime.workspace_locators import (
     ManagedRunRecordStore,
+    SandboxWorkspaceRecordStore,
+    resolve_sandbox_workspace_locator,
     resolve_managed_workspace_locator,
 )
 from moonmind.workloads.container_security import structured_container_security_args
@@ -782,29 +786,61 @@ class DockerContainerJobBackend:
         suffix = hashlib.sha256(request.ownership_token.encode()).hexdigest()[:20]
         return f"moonmind-container-job-{suffix}"
 
-    async def _ensure_cache_volume(self, cache: CacheSource) -> str:
+    @staticmethod
+    async def _human_job_owner(request: ContainerJobActivityRequest) -> str:
+        if request.owner.principal_type == "user":
+            owner = request.owner.principal_id
+        else:
+            owner = await workflow_owner_id(
+                request.request.source.workflow_id or "", require_user=True
+            )
+        if not names_owner(owner) or owner == OPERATOR_OWNER_ID:
+            raise RuntimeError("container job requires a recorded human owner")
+        return owner
+
+    async def _ensure_cache_volume(
+        self, cache: CacheSource, *, request: ContainerJobActivityRequest,
+    ) -> str:
         """Materialize the deployment's declared cache volume for reuse.
 
         Job principals are execution-scoped, so a volume keyed by principal
         was a fresh, never-reused cache per run. Volumes from that scheme carry
         a ``moonmind.cache_owner`` label, which storage maintenance reclaims;
-        this volume never does. Creating an existing volume returns it as is.
+        this volume never does. Login mode instead reuses one verified private
+        cache per human owner, including read-only caches. Creating an existing
+        volume returns it as is, so its labels are checked before attachment.
         """
 
-        code, _stdout, _stderr = await self._runner(
-            (
-                "volume",
-                "create",
-                "--label",
-                "moonmind.kind=container-job-cache",
-                "--label",
-                f"moonmind.cache_ref={cache.cache_ref}",
-                cache.volume_name,
-            )
-        )
+        name = cache.volume_name
+        labels = {
+            "moonmind.kind": "container-job-cache",
+            "moonmind.cache_ref": cache.cache_ref,
+        }
+        isolated = login_mode_enabled()
+        if isolated:
+            owner = await self._human_job_owner(request)
+            # Even a read-only cache could contain another owner's private data.
+            # Use a new namespace, not an existing shared or per-execution cache.
+            digest = hashlib.sha256(f"{owner}\0{name}".encode()).hexdigest()
+            name = f"moonmind-owner-cache-{digest[:32]}"
+            # Multiple authorized cache references may mount one underlying
+            # volume (e.g. scanner feed writer and read-only database reader).
+            # Verify the volume identity; mount permissions remain per reference.
+            del labels["moonmind.cache_ref"]
+            labels["moonmind.cache_volume"] = cache.volume_name
+            labels["moonmind.cache_owner_id"] = hashlib.sha256(owner.encode()).hexdigest()
+        args = ["volume", "create"]
+        for key, value in labels.items():
+            args.extend(("--label", f"{key}={value}"))
+        code, _stdout, _stderr = await self._runner((*args, name))
         if code:
             raise RuntimeError("container cache volume could not be materialized")
-        return cache.volume_name
+        if isolated:
+            # Docker volume create is idempotent but does not relabel an existing volume.
+            actual = json.loads(await self._checked("volume", "inspect", "--format", "{{json .Labels}}", name))
+            if not isinstance(actual, dict) or any(actual.get(key) != value for key, value in labels.items()):
+                raise RuntimeError("container cache volume owner cannot be verified")
+        return name
 
     async def _owned_ownership_label(self, name: str) -> str | None:
         """Return the ownership label of an existing container, or ``None``.
@@ -1500,7 +1536,29 @@ class DockerContainerJobBackend:
             # Source-free: the job reads only captured artifacts and job-owned
             # storage, so there is no workspace to authorize or mount.
             return ContainerJobActivityResult(workspaceProbe="not_mounted")
-        if isinstance(locator, ManagedWorkspaceLocator):
+        if login_mode_enabled():
+            # Other locator kinds have no verified human owner at this boundary.
+            if not isinstance(locator, SandboxWorkspaceLocator):
+                raise RuntimeError("container-job workspace owner cannot be verified")
+            record = SandboxWorkspaceRecordStore(self._workspace_root).load(locator.workspace_id)
+            if (
+                record is None
+                or await workflow_owner_id(record.workflow_id, require_user=True)
+                != await self._human_job_owner(request)
+            ):
+                raise RuntimeError("container-job workspace owner cannot be verified")
+            root = self._workspace_root / "temporal_sandbox" / locator.workspace_id
+            if root.is_symlink():
+                raise RuntimeError("container-job workspace owner root is a symbolic link")
+            workspace = resolve_sandbox_workspace_locator(
+                locator,
+                workspace_root=self._workspace_root,
+                expected_workspace_id=record.workspace_id,
+                owner_record=record,
+                expected_workflow_id=record.workflow_id,
+                expected_step_execution_id=record.step_execution_id,
+            )
+        elif isinstance(locator, ManagedWorkspaceLocator):
             if self._managed_run_store is None:
                 raise RuntimeError("managed run store is unavailable")
             workspace = resolve_managed_workspace_locator(
@@ -2179,6 +2237,22 @@ class DockerContainerJobBackend:
                 "workspace must be resolved before image acquisition",
                 failure_class=ContainerJobFailureClass.WORKSPACE,
             )
+
+        if request.wait_for_capacity and os.environ.get("MOONMIND_AGENT_RUNTIME_STORE"):
+            from moonmind.workflows.temporal.runtime.docker_storage_maintenance import observe_storage_pressure
+            pressure = observe_storage_pressure()
+            if pressure.critical:
+                # Reattaching an existing owned container is recovery, not
+                # fresh disk-growing work, and must not be held by pressure.
+                ownership = await self._reject_ownership_collision(request, self._name(request))
+                if ownership is None:
+                    return ContainerJobActivityResult(
+                        capacityWait=(
+                            f"Waiting for local storage headroom ({pressure.limiting_filesystem or 'unknown'}); "
+                            f"workspace free bytes={pressure.workspace.free if pressure.workspace else 'unknown'}, "
+                            f"host free bytes={pressure.host.free if pressure.host else 'unknown'}"
+                        )
+                    )
 
         if spec.image_source_ref is not None:
             try:
@@ -3186,6 +3260,14 @@ class DockerContainerJobBackend:
             not request.resolved_workspace_ref and spec.workspace_ref is not None
         ):
             raise RuntimeError("resolved workspace and image are required")
+        if login_mode_enabled() and spec.workspace_ref is not None:
+            authorized = await self.resolve_workspace(request)
+            if not (
+                authorized.resolved_workspace_ref == request.resolved_workspace_ref
+                and authorized.resolved_workspace_volume_name == request.resolved_workspace_volume_name
+                and authorized.resolved_workspace_volume_subpath == request.resolved_workspace_volume_subpath
+            ):
+                raise RuntimeError("resolved workspace no longer matches its owner authority")
         validate_scanner_job(spec)
         try:
             # Retries and restarts reach this point too: a profile job runs
@@ -3401,7 +3483,7 @@ class DockerContainerJobBackend:
                     f"container cache source {cache.cache_ref!r} requires "
                     f"{access} access"
                 )
-            volume_name = await self._ensure_cache_volume(cache)
+            volume_name = await self._ensure_cache_volume(cache, request=request)
             mount = (
                 f"type=volume,src={volume_name},dst={cache.target}"
             )

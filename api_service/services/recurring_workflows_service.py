@@ -387,6 +387,22 @@ def _first_mapping_value(
             return source[key]
     return None
 
+def _validate_native_dispatch_policy(target: Mapping[str, Any], policy: RecurringPolicy) -> None:
+    from moonmind.workflows.skills.github_dispatch import scheduled_dispatch_input
+
+    try:
+        request = scheduled_dispatch_input(target.get("initialParameters") or {})
+    except ValueError as exc:
+        raise RecurringWorkflowValidationError(str(exc)) from exc
+    if request is not None and not request.plan_only and (
+        policy.overlap_mode != "skip" or policy.max_concurrent_runs != 1
+        or policy.catchup_mode != "last" or policy.jitter_seconds != 0
+    ):
+        raise RecurringWorkflowValidationError(
+            "Publishing dispatch requires overlap skip, one concurrent run, catchup last, and no jitter"
+        )
+
+
 def _normalize_target(target_payload: Mapping[str, Any]) -> dict[str, Any]:
     target = dict(target_payload)
     target.pop(_REPOSITORY_PLAN_INPUTS, None)
@@ -425,8 +441,8 @@ def _normalize_target(target_payload: Mapping[str, Any]) -> dict[str, Any]:
     initial_parameters = copy.deepcopy(dict(initial_parameters))
     initial_parameters.pop("_publicationGitIdentity", None)
     initial_parameters.pop("publicationGitIdentityAdmission", None)
-    # Only submission admits repository tool selections; recurring runs carry
-    # none, so their GitLab steps are refused at run time.
+    # Never trust an authored repository-tool admission. Native dispatch
+    # selections are re-admitted by the schedule submission owner below.
     initial_parameters.pop("repositoryToolAdmissions", None)
     try:
         from moonmind.workflows.executions.execution_contract import (
@@ -575,16 +591,28 @@ def _dispatch_error_from_temporal_action(action: object | None) -> str | None:
             return str(value)
     return None
 
+def _selected_schedule_provider_profile(values: Mapping[str, Any]) -> str | None:
+    snapshot = values.get("agentProfileSnapshot") or {}
+    if isinstance(snapshot, Mapping) and snapshot.get("providerProfileRef"):
+        return str(snapshot["providerProfileRef"])
+    return resolve_launch_target_profile_selection(values).profile_id
+
+
+def _schedule_provider_wait(definition: object) -> Mapping[str, Any]:
+    return getattr(definition, "provider_readiness_wait", None) or {}
+
+
 def _stored_runtime_summary(
     definition: RecurringWorkflowDefinition,
 ) -> RecurringScheduleRuntimeSummary:
     """What the list shows for a schedule whose Temporal state is unreadable."""
 
+    waiting = _schedule_provider_wait(definition)
     return RecurringScheduleRuntimeSummary(
         next_run_at=definition.next_run_at,
         last_scheduled_for=definition.last_scheduled_for,
-        last_dispatch_status=definition.last_dispatch_status,
-        last_dispatch_error=definition.last_dispatch_error,
+        last_dispatch_status=("deferred" if waiting.get("waiting") else definition.last_dispatch_status),
+        last_dispatch_error=(waiting.get("reason") if waiting.get("waiting") else definition.last_dispatch_error),
     )
 
 def _unscheduled_runtime_summary(
@@ -664,6 +692,10 @@ def _runtime_summary_from_schedule(
     )
     dispatch_status = _dispatch_status_from_temporal_action(last_action)
     dispatch_error = _dispatch_error_from_temporal_action(last_action)
+    waiting = _schedule_provider_wait(definition)
+    if waiting.get("waiting"):
+        dispatch_status = "deferred"
+        dispatch_error = waiting.get("reason")
 
     return RecurringScheduleRuntimeSummary(
         next_run_at=next_run_at,
@@ -1084,6 +1116,7 @@ class RecurringWorkflowsService:
             model.last_scheduled_for,
             model.last_dispatch_status,
             model.last_dispatch_error,
+            model.provider_readiness_wait,
         ]
         if with_target:
             columns.append(model.target)
@@ -1748,11 +1781,114 @@ class RecurringWorkflowsService:
             refresh_step_selections=True,
         )
 
+    async def _provider_wait_reason(self, profile_ref: str | None, owner: str) -> str | None:
+        from api_service.services.provider_profile_readiness import (
+            provider_profile_launch_ready,
+            provider_profile_readiness_reason,
+        )
+        from api_service.services.provider_profile_service import managed_secret_statuses_by_owner
+
+        profile = await load_own_profile(self._session, profile_ref) if profile_ref else None
+        if profile is None:
+            return "observation_unavailable"
+        statuses = await managed_secret_statuses_by_owner(session=self._session, rows=[profile])
+        ready = provider_profile_launch_ready(profile, managed_secret_statuses=statuses.get(owner, {}))
+        # The readiness reason describes the latest observation, not launch
+        # authority. A stale unavailable/quota/capacity probe may remain on
+        # an API-key profile indefinitely; the provider manager still owns
+        # transient cooldown and capacity admission after this check.
+        if ready:
+            return None
+        return provider_profile_readiness_reason(profile, launch_ready=False)
+
+    async def _scheduled_provider_readiness(
+        self, *, definition_id: UUID, scheduled_for: datetime,
+        parameters: Mapping[str, Any],
+    ) -> str | None:
+        """Check the admitted profile before the occurrence plans or claims work.
+
+        Native Temporal schedules retain their cadence and overlap policy; each
+        deferred tick closes before an agent or issue claim starts. Only one
+        history row per waiting episode is maintained under the schedule lock.
+        """
+        definition = await self._lock_definition_for_update(definition_id)
+        owner = await current_owner_id()
+        if definition.owner_id != owner:
+            raise RecurringWorkflowAuthorizationError("Scheduled occurrence owner unavailable")
+        scheduled_for = _coerce_utc(scheduled_for)
+        # Run Now records its exact timestamp before the Temporal trigger RPC.
+        # Preserve explicit manual launch semantics even if the schedule is paused.
+        manual = await self._session.scalar(select(RecurringWorkflowRun.id).where(
+            RecurringWorkflowRun.definition_id == definition_id,
+            RecurringWorkflowRun.scheduled_for == scheduled_for,
+            RecurringWorkflowRun.trigger == RecurringWorkflowRunTrigger.MANUAL,
+        ))
+        if manual is not None:
+            return None
+        if not definition.enabled:
+            return "schedule_paused"
+
+        profile_ref = _selected_schedule_provider_profile(parameters)
+        if not profile_ref and not parameters.get("omnigentExecutionPlan"):
+            return None  # native tools have no provider dependency
+        current_parameters = (definition.target or {}).get("initialParameters") or {}
+        if _selected_schedule_provider_profile(current_parameters) != profile_ref:
+            return "schedule_profile_changed"
+
+        previous = dict(definition.provider_readiness_wait or {})
+        same_profile = previous.get("profileId") == profile_ref
+        if same_profile and previous.get("lastOccurrence"):
+            if datetime.fromisoformat(previous["lastOccurrence"]) >= scheduled_for:
+                # A response-loss retry of a deferred occurrence cannot use a
+                # newly reconnected profile to launch stale implementation work.
+                return str(previous["reason"])
+
+        reason = await self._provider_wait_reason(profile_ref, owner)
+        if reason is None:
+            if previous.get("waiting"):
+                definition.provider_readiness_wait = {
+                    **previous, "waiting": False, "recoveredAt": scheduled_for.isoformat(),
+                }
+                definition.last_dispatch_status = RecurringWorkflowRunOutcome.ENQUEUED.value
+                definition.last_dispatch_error = None
+                logger.info("Schedule %s recovered provider readiness", definition.id)
+            return None
+
+        waiting = same_profile and previous.get("waiting")
+        now = datetime.now(UTC)
+        if waiting:
+            count = int(previous["count"]) + 1
+            row = await self._session.get(RecurringWorkflowRun, UUID(previous["historyId"]))
+            since = previous["since"]
+        else:
+            count = 1
+            since = scheduled_for.isoformat()
+            row = RecurringWorkflowRun(id=uuid4(), definition_id=definition_id,
+                scheduled_for=scheduled_for, trigger=RecurringWorkflowRunTrigger.SCHEDULE,
+                outcome=RecurringWorkflowRunOutcome.SKIPPED, dispatch_attempts=0,
+                created_at=now, terminal_observed_at=now)
+            self._session.add(row)
+            logger.info("Schedule %s waiting on provider readiness: %s", definition.id, reason)
+        if row is None:
+            raise RecurringWorkflowValidationError("Schedule readiness history is missing")
+        row.message = f"Provider readiness deferred {count} occurrence(s): {reason}."
+        row.updated_at = now
+        definition.provider_readiness_wait = {
+            "profileId": profile_ref, "waiting": True, "since": since,
+            "lastOccurrence": scheduled_for.isoformat(), "count": count,
+            "reason": reason, "historyId": str(row.id),
+        }
+        definition.last_scheduled_for = scheduled_for
+        definition.last_dispatch_status = "deferred"
+        definition.last_dispatch_error = reason
+        return reason
+
     async def admit_occurrence_execution_plan(
         self,
         *,
         workflow_id: str,
         initial_parameters: Mapping[str, Any],
+        scheduled_for: datetime | None = None,
     ) -> dict[str, Any]:
         """Admit one scheduled occurrence against the installed runtime.
 
@@ -1793,6 +1929,17 @@ class RecurringWorkflowsService:
                 )
                 if isinstance(original, Mapping):
                     scheduled_parameters = original.get("initial_parameters")
+            if scheduled_for is not None and scheduled_definition_id(workflow_id):
+                if not isinstance(scheduled_parameters, Mapping):
+                    raise RecurringWorkflowValidationError("Scheduled readiness input authority is unavailable")
+                reason = await self._scheduled_provider_readiness(
+                    definition_id=scheduled_definition_id(workflow_id), scheduled_for=scheduled_for,
+                    parameters=scheduled_parameters,
+                )
+                if reason is not None:
+                    return {"disposition": "deferred", "reason": reason}
+                # The lock serializes the occurrence decision, not plan compilation.
+                await self._session.commit()
             if initial_parameters.get("assessmentScope") is not None:
                 from api_service.services.assessment_authorizations import admit_assessment_occurrence, canonical_assessment_scope
                 from moonmind.security.workload_profiles import AdmittedAssessmentScope
@@ -1827,12 +1974,12 @@ class RecurringWorkflowsService:
             )
             if not initial_parameters.get(
                 "omnigentExecutionPlan"
-            ) and not workflow_requires_agent(
+            ) and (scheduled_for is not None or not workflow_requires_agent(
                 workflow_payload_from_parameters(initial_parameters), initial_parameters
-            ):
+            )):
                 return {
                     "disposition": "recorded",
-                    "reason": "Native occurrence retains its admitted tool plan.",
+                    "reason": "Occurrence retains its existing startup authority.",
                 }
             return await readmit_frozen_execution_plan(
                 db_session=self._session,
@@ -2252,6 +2399,12 @@ class RecurringWorkflowsService:
 
         normalized = _normalize_target(_json_object(target, field_name="target"))
         parameters = normalized["initialParameters"]
+        from moonmind.workflows.skills.github_dispatch import admit_schedule_dispatch
+
+        try:
+            await admit_schedule_dispatch(self._session, actor=actor, parameters=parameters)
+        except ValueError as exc:
+            raise RecurringWorkflowValidationError(str(exc)) from exc
         from api_service.services.assessment_engagements import (
             AUTHORITY_KEYS,
             admit_assessment_parameters,
@@ -2718,6 +2871,7 @@ class RecurringWorkflowsService:
             policy_payload,
             global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL,
         )
+        _validate_native_dispatch_policy(target_payload, policy_obj)
         scope = _normalize_scope_type(scope_type)
 
         owner_id = await current_owner_id()
@@ -2955,6 +3109,13 @@ class RecurringWorkflowsService:
                         "register or launch manifest ingest workflows."
                     )
 
+        effective_dispatch_target = normalized_target if normalized_target is not None else definition.target
+        from moonmind.workflows.skills.github_dispatch import scheduled_dispatch_input
+
+        if not (enabled is False and target is None and policy is None) and scheduled_dispatch_input((effective_dispatch_target or {}).get("initialParameters") or {}) is not None:
+            _validate_native_dispatch_policy(effective_dispatch_target, _normalize_policy(
+                policy if policy is not None else definition.policy,
+                global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL))
         if normalized_target is not None:
             current_plan = (
                 (definition.target or {}).get("initialParameters") or {}
@@ -3035,6 +3196,15 @@ class RecurringWorkflowsService:
                     else None
                 ),
             )
+            waiting = _schedule_provider_wait(definition)
+            new_profile = _selected_schedule_provider_profile(
+                normalized_target.get("initialParameters") or {}
+            )
+            if waiting.get("waiting") and waiting.get("profileId") != new_profile:
+                definition.provider_readiness_wait = {**waiting, "waiting": False}
+                if definition.last_dispatch_status == "deferred":
+                    definition.last_dispatch_status = None
+                    definition.last_dispatch_error = None
             definition.target = normalized_target
             await self._keep_saved_inputs(definition)
 
@@ -3521,6 +3691,18 @@ class RecurringWorkflowsService:
                 "status": "skipped",
                 "reason": "No independent implementation slot is available.",
             }
+        # This is an automatic successor, not an explicit Run Now request.
+        # Leave future eligibility to native cadence if its provider cannot start.
+        parameters = (definition.target or {}).get("initialParameters") or {}
+        profile_ref = _selected_schedule_provider_profile(parameters)
+        if profile_ref or parameters.get("omnigentExecutionPlan"):
+            owner = await current_owner_id()
+            if definition.owner_id != owner:
+                raise RecurringWorkflowAuthorizationError("Scheduled occurrence owner unavailable")
+            reason = await self._provider_wait_reason(profile_ref, owner)
+            if reason is not None:
+                await self._session.commit()
+                return {"status": "skipped", "reason": reason}
         await self._register_recurring_issue_owner(definition, observed, admitted=True)
         run = await self.create_manual_run(
             definition, request_id=request_id, review_ready_owner=(workflow_id, run_id)
@@ -3632,11 +3814,30 @@ class RecurringWorkflowsService:
         target_payload = (
             dict(dfn.target) if isinstance(dfn.target, Mapping) else {}
         )
+        normalized = _normalize_target(target_payload)
+        # Restore only the server-written dispatch admission from the saved DB
+        # target, not from a caller-authored normalization request. The Tool
+        # independently compares it with the original start and rechecks the
+        # live connection before obtaining any credential.
+        from moonmind.workflows.skills.github_dispatch import (
+            ADMISSIONS_PARAMETER, TOOL_NAME, scheduled_dispatch_input,
+        )
+        parameters = normalized["initialParameters"]
+        request = scheduled_dispatch_input(parameters)
+        if request is not None:
+            _validate_native_dispatch_policy(normalized, _normalize_policy(
+                dfn.policy, global_max_backfill=_DEFAULT_SCHEDULER_MAX_BACKFILL))
+            retained = (target_payload.get("initialParameters") or {}).get(ADMISSIONS_PARAMETER) or []
+            matches = [entry for entry in retained if isinstance(entry, Mapping)
+                       and entry.get("tool") == TOOL_NAME and entry.get("dispatch") == request.admitted_value()]
+            if len(matches) != 1:
+                raise RecurringWorkflowValidationError("Saved dispatch schedule has no matching operator admission")
+            parameters[ADMISSIONS_PARAMETER] = matches
         return self._workflow_bundle_for_target(
             definition_id=dfn.id,
             name=dfn.name or "",
             owner_user_id=_schedule_run_owner(dfn),
-            target_payload=_normalize_target(target_payload),
+            target_payload=normalized,
             input_artifact_root_id=dfn.input_artifact_root_id,
         )
 
