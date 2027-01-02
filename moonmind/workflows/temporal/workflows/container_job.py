@@ -220,6 +220,7 @@ class MoonMindContainerJobWorkflow:
                             timeout=timedelta(seconds=30),
                         )
                     except TimeoutError:
+                        # The bounded poll elapsed; recheck capacity before the next acquisition.
                         pass
                     if not self._cancel_requested:
                         await self._project(request, ContainerJobState.ACQUIRING_IMAGE)
