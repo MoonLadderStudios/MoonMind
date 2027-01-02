@@ -380,6 +380,25 @@ job-owned `/outputs`, beside a job-owned `/tmp`. Retries reuse the capture and
 confirmed publications; cleanup keeps outputs that were never published,
 including declared outputs that collection rejected.
 
+For regenerable temporary staging or compiler intermediates, an attachment job
+can declare `"disposableScratch": {"regenerable": true}`. Its separate
+disk-backed `/tmp` is released only after the container is absent and terminal
+output publication is complete. A job running directly in its own sandbox
+checkout can instead declare
+`"disposableScratch": {"regenerable": true, "workspacePath": "build/intermediate"}`.
+The destination must be an empty existing directory with no tracked files,
+links, output or cache overlap. The job mounts a separate owned scratch root
+there; neither the checkout directory nor its existing work is deleted.
+This is prospective: an already populated checkout directory cannot be
+converted into scratch by declaration.
+
+For small temporary data, an optional `"sizeMiB": 64` uses an isolated,
+size-limited RAM-backed filesystem instead. Its bytes count against the job's
+memory limit and disappear when the container stops. Disk-backed scratch is
+not a hard disk quota; deployment storage pressure controls admission.
+Required evidence belongs in declared outputs outside the scratch mount.
+Never treat Git-ignored paths as disposable automatically.
+
 ---
 
 ## 8. Job identity and state

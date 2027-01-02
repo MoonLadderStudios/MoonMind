@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
+from pathlib import PurePosixPath
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -506,6 +507,36 @@ class WorkloadProfileSelection(ContractModel):
     credentials: list[WorkloadCredentialSelection] | None = Field(None, max_length=8)
 
 
+class DisposableScratch(ContractModel):
+    """Explicit attestation that temporary bytes are never durable outputs."""
+
+    # Default to disk-backed, separately owned storage. A size limit opts
+    # into a kernel-enforced tmpfs rather than falsely claiming a portable
+    # disk-quota mechanism across local Docker backends.
+    size_mib: int | None = Field(None, alias="sizeMiB", strict=True, ge=1, le=1048576)
+    workspace_path: str | None = Field(
+        None, alias="workspacePath", max_length=512,
+        pattern=r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$",
+    )
+
+    @field_validator("workspace_path")
+    @classmethod
+    def safe_workspace_path(cls, value: str | None) -> str | None:
+        if value is not None and any(
+            part.casefold() in {".", "..", ".git"} for part in value.split("/")
+        ):
+            raise ValueError("scratch path must be a normalized non-Git directory")
+        return value
+    regenerable: Literal[True]
+
+    @field_validator("regenerable", mode="before")
+    @classmethod
+    def explicitly_attested(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("scratch requires explicit regenerability attestation")
+        return value
+
+
 class ContainerJobSpec(ContractModel):
     repository_scan: RepositoryScan | None = Field(None, alias="repositoryScan")
     feed_refresh: FeedRefresh | None = Field(None, alias="feedRefresh")
@@ -565,6 +596,48 @@ class ContainerJobSpec(ContractModel):
             "/tmp."
         ),
     )
+
+    disposable_scratch: DisposableScratch | None = Field(
+        None,
+        alias="disposableScratch",
+        description="Explicit regenerable job-owned scratch; optional size limit uses RAM.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_disposable_scratch(self) -> "ContainerJobSpec":
+        scratch = self.disposable_scratch
+        if scratch is not None:
+            if scratch.size_mib is not None and scratch.size_mib >= self.resources.memory_mib:
+                raise ValueError("scratch size must leave memory for the workload")
+            if self.input_attachments is None:
+                if scratch.workspace_path is None:
+                    raise ValueError("workspace scratch needs an explicit workspacePath or captured inputs")
+                if self.repository_scan is not None:
+                    raise ValueError("scanner checkout scratch is not supported")
+                if not isinstance(self.workspace_ref, SandboxWorkspaceLocator):
+                    raise ValueError("workspace scratch requires a sandbox workspace")
+                if self.workspace_read_only:
+                    raise ValueError("workspace scratch requires a writable workspace")
+                target = "/workspace/" + scratch.workspace_path
+                for output in self.outputs:
+                    path = output.relative_path
+                    if (
+                        path == scratch.workspace_path
+                        or path.startswith(scratch.workspace_path + "/")
+                        or scratch.workspace_path.startswith(path + "/")
+                    ):
+                        raise ValueError("required outputs cannot overlap disposable scratch")
+                for cache in self.caches:
+                    cache_target = str(PurePosixPath(cache.target))
+                    if (
+                        target == cache_target
+                        or target.startswith(cache_target + "/")
+                        or cache_target.startswith(target + "/")
+                    ):
+                        raise ValueError("shared caches cannot overlap disposable scratch")
+            elif scratch.workspace_path is not None:
+                raise ValueError("captured inputs do not permit a workspace scratch path")
+        return self
 
     _validate_registry_credential_ref = field_validator("registry_credential_ref")(_opaque_secret_reference)
 

@@ -3253,6 +3253,28 @@ class DockerContainerJobBackend:
             raise
 
     async def create_container(self, request: ContainerJobActivityRequest):
+        scratch = request.request.spec.disposable_scratch
+        if scratch is not None:
+            storage = attachments.storage_for(self._workspace_root, request.job_id)
+            async with attachments.scratch_locked(storage) as fence:
+                attachments.ensure_scratch_open(fence)
+                if scratch.workspace_path is not None:
+                    locator = request.request.spec.workspace_ref
+                    if not isinstance(locator, SandboxWorkspaceLocator):
+                        raise attachments.AttachmentStorageError("scratch owner is not a sandbox")
+                    # Keep the existing claims fence through actual daemon create,
+                    # not merely the directory validation. A grant admitted
+                    # meanwhile could change what the mount hides.
+                    store = SandboxWorkspaceRecordStore(self._workspace_root)
+                    lock = store.claims_locked(locator.workspace_id)
+                    # The existing bounded synchronous lock cannot be
+                    # abandoned by cancellation while acquisition is in flight.
+                    with lock:
+                        return await self._create_container(request)
+                return await self._create_container(request)
+        return await self._create_container(request)
+
+    async def _create_container(self, request: ContainerJobActivityRequest):
         async with self._assessment_guard(request) as assessment_deadline:
             pass
         spec = request.request.spec
@@ -3302,6 +3324,14 @@ class DockerContainerJobBackend:
         # Explicit per-container CPU ceiling as an ordinary Docker quota.
         # There is no pool to subtract from and no fallback to select.
         cpu_limit = int(resources.cpu_millis)
+        scratch = spec.disposable_scratch
+        if scratch is not None and scratch.size_mib is not None and scratch.size_mib >= min(
+            resources.memory_mib, self._settings.max_memory_mib
+        ):
+            raise ContainerJobBackendError(
+                ContainerJobFailureClass.RESOURCE_LIMIT_EXCEEDED,
+                "disposable scratch size must leave memory within the admitted limit",
+            )
         # Report the selected daemon's support for a caller-requested GPU
         # resource before anything is created, so an unsupported request never
         # reaches the caller's workload.
@@ -3402,6 +3432,17 @@ class DockerContainerJobBackend:
             if spec.input_attachments is not None
             else [workspace_mount]
         )
+        if scratch is not None and scratch.workspace_path is not None:
+            # The mount contains no checkout bytes. The pre-existing empty
+            # directory is never itself deleted or copied into scratch.
+            workspace_scratch = await asyncio.to_thread(
+                self._prepare_workspace_scratch, request
+            )
+            if scratch.size_mib is None:
+                mounts.append(self._attachment_mount(
+                    workspace_scratch, "scratch",
+                    "/workspace/" + scratch.workspace_path, read_only=False,
+                ))
         mounts.extend(await self._deliver_target_credential(request))
         mounts.extend(await self._prepare_web_assessment(request))
         await self._prepare_cloud_assessment(request)
@@ -3442,6 +3483,16 @@ class DockerContainerJobBackend:
         ]
         for mount in mounts:
             args.extend(("--mount", mount))
+        if scratch is not None and scratch.size_mib is not None:
+            # Kernel quota; no host-backed bytes need to survive teardown.
+            target = (
+                "/workspace/" + scratch.workspace_path
+                if scratch.workspace_path else SCRATCH_ATTACHMENT_TARGET
+            )
+            args.extend((
+                "--tmpfs",
+                f"{target}:rw,exec,nosuid,nodev,mode=1777,size={scratch.size_mib}m",
+            ))
         args.extend(("--cpus", str(cpu_limit / 1000)))
         if spec.repository_scan is not None and spec.input_attachments is not None:
             # The scanner writes only to its job-owned /outputs and /tmp; its
@@ -3548,6 +3599,10 @@ class DockerContainerJobBackend:
         args.append(request.resolved_image_ref)
         args.extend(spec.entrypoint[1:])
         args.extend(spec.command)
+        if scratch is not None and scratch.workspace_path is not None:
+            # Recheck the destination and index directly before the daemon
+            # mounts them, under the same claim lock as the initial read.
+            await asyncio.to_thread(self._validate_workspace_scratch_target, request)
         code, _, create_stderr = await self._assessment_launch_command(request, args)
         if code:
             # A refused device request is reported with its stable generic class
@@ -3598,6 +3653,54 @@ class DockerContainerJobBackend:
             resolvedCacheRefs=tuple(resolved_cache_refs),
             gpuObservation=resolved_gpu,
         )
+
+    def _prepare_workspace_scratch(
+        self, request: ContainerJobActivityRequest
+    ) -> attachments.JobAttachmentStorage:
+        scratch = request.request.spec.disposable_scratch
+        locator = request.request.spec.workspace_ref
+        assert scratch is not None and scratch.workspace_path is not None
+        if not isinstance(locator, SandboxWorkspaceLocator):
+            raise attachments.AttachmentStorageError("scratch owner is not a sandbox")
+        self._validate_workspace_scratch_target(request)
+        storage = attachments.storage_for(self._workspace_root, request.job_id)
+        attachments.claim(storage, request.ownership_token)
+        if storage.scratch.is_symlink():
+            raise attachments.AttachmentStorageError("scratch storage is a link")
+        storage.scratch.mkdir(exist_ok=True)
+        storage.scratch.chmod(0o1777)
+        return storage
+
+    def _validate_workspace_scratch_target(self, request: ContainerJobActivityRequest) -> None:
+        """The caller holds the sandbox claims fence until Docker create returns."""
+        scratch = request.request.spec.disposable_scratch
+        locator = request.request.spec.workspace_ref
+        assert scratch is not None and scratch.workspace_path is not None
+        if not isinstance(locator, SandboxWorkspaceLocator):
+            raise attachments.AttachmentStorageError("scratch owner is not a sandbox")
+        store = SandboxWorkspaceRecordStore(self._workspace_root)
+        owner = store.load(locator.workspace_id)
+        if (
+            owner is None
+            or owner.workflow_id != request.request.source.workflow_id
+            or owner.relative_path != locator.relative_path
+            or store.active_claim_grantees(locator.workspace_id)
+        ):
+            raise attachments.AttachmentStorageError(
+                "scratch requires an exclusive owner-verified workspace"
+            )
+        owner_root = self._workspace_root / "temporal_sandbox" / locator.workspace_id
+        if owner_root.is_symlink():
+            raise attachments.AttachmentStorageError("scratch owner root is a link")
+        workspace = resolve_sandbox_workspace_locator(
+            locator, workspace_root=self._workspace_root,
+            expected_workspace_id=owner.workspace_id, owner_record=owner,
+            expected_workflow_id=owner.workflow_id,
+            expected_step_execution_id=owner.step_execution_id,
+        )
+        if workspace != Path(request.resolved_workspace_ref):
+            raise attachments.AttachmentStorageError("scratch workspace identity changed")
+        attachments.validate_empty_workspace_scratch(workspace, scratch.workspace_path)
 
     def _attachment_storage(
         self, request: ContainerJobActivityRequest
@@ -3711,8 +3814,12 @@ class DockerContainerJobBackend:
             self._attachment_mount(
                 storage, "outputs", OUTPUT_ATTACHMENT_TARGET, read_only=False
             ),
-            self._attachment_mount(
-                storage, "scratch", SCRATCH_ATTACHMENT_TARGET, read_only=False
+            *(
+                [self._attachment_mount(
+                    storage, "scratch", SCRATCH_ATTACHMENT_TARGET, read_only=False
+                )]
+                if (request.request.spec.disposable_scratch is None
+                    or request.request.spec.disposable_scratch.size_mib is None) else []
             ),
         ]
 
@@ -6448,6 +6555,16 @@ class DockerContainerJobBackend:
             lease = await asyncio.to_thread(attachments.load_workload_lease, storage)
             if lease:
                 diagnostics["workloadCredentials"] = lease.get("sessions")
+        scratch = request.request.spec.disposable_scratch
+        if scratch is not None:
+            diagnostics["disposableScratch"] = {
+                "target": "/workspace/" + scratch.workspace_path
+                    if scratch.workspace_path else SCRATCH_ATTACHMENT_TARGET,
+                "kind": "tmpfs" if scratch.size_mib is not None else "job-owned",
+                "sizeMiB": scratch.size_mib,
+                "regenerable": True,
+                "retainedAcrossAttempts": scratch.size_mib is None,
+            }
         if egress_evidence is not None:
             egress_evidence["launchAttestationRef"] = (
                 request.egress_attestation_ref
@@ -6632,6 +6749,7 @@ class DockerContainerJobBackend:
         self,
         request: ContainerJobActivityRequest,
         storage: attachments.JobAttachmentStorage,
+        scratch_fence: int | None = None,
     ) -> None:
         """Remove job-owned storage without losing the only copy of evidence.
 
@@ -6649,6 +6767,18 @@ class DockerContainerJobBackend:
             request.publication is not None
             and request.publication.state == "succeeded"
         )
+        scratch = request.request.spec.disposable_scratch
+        if scratch is not None:
+            present = await self._seal_scratch_job(request, storage, scratch_fence)
+            if not present:
+                return
+            if scratch.size_mib is None:
+                self._require_scratch_publication(request, storage)
+        elif not storage.root.exists() and not storage.root.is_symlink():
+            return
+        if scratch is not None and scratch.size_mib is None:
+            allocated = await asyncio.to_thread(attachments.scratch_allocated_bytes, storage)
+            before = shutil.disk_usage(storage.root.parent).free
         released = await asyncio.to_thread(
             attachments.release,
             storage,
@@ -6659,8 +6789,76 @@ class DockerContainerJobBackend:
             raise attachments.AttachmentStorageError(
                 "unpublished job outputs retained for recovery"
             )
+        if scratch is not None and scratch.size_mib is None:
+            logger.info(
+                "container job scratch released: job=%s allocatedBytesRemoved=%s availableBytesBefore=%s availableBytesAfter=%s",
+                request.job_id, allocated, before, shutil.disk_usage(storage.root.parent).free,
+            )
+
+    async def _seal_scratch_job(
+        self, request: ContainerJobActivityRequest,
+        storage: attachments.JobAttachmentStorage,
+        scratch_fence: int | None,
+    ) -> bool:
+        if (
+            scratch_fence is None
+            or request.terminal_state not in {
+                "succeeded", "failed", "canceled", "timed_out"
+            }
+        ):
+            raise attachments.AttachmentStorageError("scratch owner is not terminal")
+        code, consumers, _ = await self._runner((
+            "ps", "-aq", "--filter", f"label={LABEL_CONTAINER_JOB}={request.job_id}",
+        ))
+        if code or consumers.strip():
+            raise attachments.AttachmentStorageError("scratch consumer may still exist")
+        present = storage.root.exists() or storage.root.is_symlink()
+        if present:
+            attachments.verify_scratch_owner(storage, request.ownership_token)
+        # Terminal + all writers absent prohibits another launch, even if
+        # cancellation won before create or publication remains incomplete.
+        attachments.close_scratch(scratch_fence)
+        return present
+
+    @staticmethod
+    def _require_scratch_publication(
+        request: ContainerJobActivityRequest, storage: attachments.JobAttachmentStorage,
+    ) -> None:
+        if (
+            request.publication is None
+            or request.publication.state != "succeeded"
+            or (storage.root / "retain-outputs").exists()
+        ):
+            raise attachments.AttachmentStorageError(
+                "scratch retained until terminal output publication is complete"
+            )
+
+    async def _release_workspace_scratch(
+        self, request: ContainerJobActivityRequest, scratch_fence: int | None
+    ) -> None:
+        storage = attachments.storage_for(self._workspace_root, request.job_id)
+        ref = request.container_ref or self._name(request)
+        if await self._owned_ownership_label(ref) is not None:
+            raise attachments.AttachmentStorageError("scratch writer may still exist")
+        if not await self._seal_scratch_job(request, storage, scratch_fence):
+            return
+        self._require_scratch_publication(request, storage)
+        receipt = await asyncio.to_thread(
+            attachments.release_workspace_scratch, storage,
+            ownership_token=request.ownership_token,
+        )
+        logger.info("container job scratch released: job=%s receipt=%s", request.job_id, receipt)
 
     async def cleanup(self, request: ContainerJobActivityRequest):
+        if request.request.spec.disposable_scratch is not None:
+            storage = attachments.storage_for(self._workspace_root, request.job_id)
+            async with attachments.scratch_locked(storage) as fence:
+                return await self._cleanup(request, scratch_fence=fence)
+        return await self._cleanup(request)
+
+    async def _cleanup(
+        self, request: ContainerJobActivityRequest, *, scratch_fence: int | None = None
+    ):
         # Deterministic, job-owned removal of any ephemeral registry auth. This
         # runs on success, failure, cancellation, timeout, and orphan
         # reconciliation, so credential material never outlives the job. A
@@ -6696,7 +6894,7 @@ class DockerContainerJobBackend:
                 cleanup_succeeded = False
                 failure_code = "credential_cleanup_failed"
             try:
-                await self._release_attachments(request, storage)
+                await self._release_attachments(request, storage, scratch_fence)
             except (
                 ContainerJobBackendError,
                 attachments.AttachmentStorageError,
@@ -6704,6 +6902,17 @@ class DockerContainerJobBackend:
             ):
                 cleanup_succeeded = False
                 failure_code = failure_code or "attachment_storage_retained"
+
+        if (
+            storage is None
+            and request.request.spec.disposable_scratch is not None
+            and request.request.spec.disposable_scratch.workspace_path is not None
+        ):
+            try:
+                await self._release_workspace_scratch(request, scratch_fence)
+            except (ContainerJobBackendError, attachments.AttachmentStorageError, OSError):
+                cleanup_succeeded = False
+                failure_code = failure_code or "scratch_storage_retained"
 
         diagnostics_ref = None
         native_final_ref = None

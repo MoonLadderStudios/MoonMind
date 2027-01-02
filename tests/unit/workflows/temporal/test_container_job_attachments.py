@@ -924,3 +924,348 @@ async def test_job_canceled_before_capture_needs_no_storage(tmp_path):
     assert diagnostics["inputAttachments"] is None
     assert cleaned.cleanup_succeeded is True
     assert not attachments.storage_for(tmp_path, JOB_ID).root.exists()
+
+
+@pytest.mark.asyncio
+async def test_declared_bounded_scratch_replaces_disk_mount(tmp_path):
+    commands = []
+    request = _request(tmp_path, disposableScratch={"sizeMiB": 64, "regenerable": True})
+    workspace = _workspace(request)
+    (workspace / "required.bin").write_bytes(b"only copy")
+    await _backend(tmp_path, commands).create_container(request)
+    mounts = _mounts(commands)
+    assert not any("dst=/tmp" in mount for mount in mounts)
+    create = next(command for command in commands if command[0] == "create")
+    assert create[create.index("--tmpfs") + 1] == "/tmp:rw,exec,nosuid,nodev,mode=1777,size=64m"
+    assert (workspace / "required.bin").read_bytes() == b"only copy"
+    assert any("dst=/outputs" in mount for mount in mounts)
+
+
+@pytest.mark.parametrize("scratch", [
+    {"sizeMiB": 0, "regenerable": True},
+    {"sizeMiB": 512, "regenerable": True},
+    {"sizeMiB": 64, "regenerable": False},
+    {"sizeMiB": 64},
+    {"sizeMiB": 64, "regenerable": True, "path": "../required.bin"},
+])
+def test_invalid_disposable_scratch_is_rejected(scratch):
+    with pytest.raises(ValueError):
+        ContainerJobSpec.model_validate(_spec(disposableScratch=scratch))
+
+
+def test_disposable_scratch_requires_captured_inputs():
+    with pytest.raises(ValueError, match="captured"):
+        ContainerJobSpec.model_validate(_spec(inputAttachments=None, disposableScratch={"sizeMiB": 64, "regenerable": True}))
+
+
+def _workspace_scratch_request(tmp_path, **overrides):
+    import subprocess
+    from moonmind.workflows.temporal.runtime.workspace_locators import (
+        SandboxWorkspaceRecord, SandboxWorkspaceRecordStore,
+    )
+    request = _request(
+        tmp_path, inputAttachments=None,
+        disposableScratch={"regenerable": True, "workspacePath": "generated"},
+        **overrides,
+    )
+    workspace = _workspace(request)
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    (workspace / "generated").mkdir(exist_ok=True)
+    SandboxWorkspaceRecordStore(tmp_path).ensure(SandboxWorkspaceRecord(
+        workspace_id="run-1", workflow_id="mm:5036", step_execution_id="step-1",
+        relative_path="repo",
+    ))
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_state", ["succeeded", "failed", "canceled"])
+async def test_workspace_disk_scratch_releases_only_owned_data(tmp_path, terminal_state):
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    workspace = _workspace(request)
+    (workspace / "asset.bin").write_bytes(b"required untracked")
+    (workspace / "report.json").write_text("durable")
+    backend = _backend(tmp_path, commands)
+    await backend.create_container(request)
+    assert any(
+        "dst=/workspace/generated" in mount
+        and ".container-job-attachments/" in mount
+        for mount in _mounts(commands)
+    )
+    storage = attachments.storage_for(tmp_path, JOB_ID)
+    (storage.scratch / "intermediate.bin").write_bytes(b"x" * 65536)
+    assert attachments.scratch_allocated_bytes(storage) >= 65536
+    request.terminal_state = terminal_state
+    request.publication = AuxiliaryOutcome(state="failed")
+    assert (await backend.cleanup(request)).cleanup_succeeded is False
+    assert (storage.scratch / "intermediate.bin").exists()
+    request.publication = AuxiliaryOutcome(state="succeeded")
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+    assert not storage.root.exists()
+    assert (workspace / "asset.bin").read_bytes() == b"required untracked"
+    assert (workspace / "report.json").read_text() == "durable"
+    assert (workspace / "generated").is_dir()
+    assert list((workspace / "generated").iterdir()) == []
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["existing", "tracked", "symlink"])
+async def test_workspace_scratch_refuses_to_shadow_checkout(tmp_path, kind):
+    import subprocess
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    workspace = _workspace(request)
+    target = workspace / "generated"
+    if kind == "symlink":
+        target.rmdir()
+        target.symlink_to(workspace / ".git", target_is_directory=True)
+    else:
+        file = target / "important.bin"
+        file.write_bytes(b"keep")
+        if kind == "tracked":
+            subprocess.run(["git", "-C", str(workspace), "add", "generated"], check=True)
+            file.unlink()
+    with pytest.raises(attachments.AttachmentStorageError):
+        await _backend(tmp_path, commands).create_container(request)
+    assert not any(command[0] == "create" for command in commands)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
+async def test_workspace_scratch_link_protects_own_and_external_data(tmp_path, link_kind):
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    backend = _backend(tmp_path, commands)
+    await backend.create_container(request)
+    storage = attachments.storage_for(tmp_path, JOB_ID)
+    required = _workspace(request) / "asset.bin"
+    required.write_bytes(b"keep")
+    link = storage.scratch / "link"
+    if link_kind == "symlink":
+        link.symlink_to(required)
+    else:
+        os.link(required, link)
+    request.terminal_state = "succeeded"
+    request.publication = AuxiliaryOutcome(state="succeeded")
+    assert (await backend.cleanup(request)).cleanup_succeeded is False
+    assert link.exists()
+    assert required.read_bytes() == b"keep"
+
+
+@pytest.mark.asyncio
+async def test_disk_attachment_scratch_waits_for_publication(tmp_path):
+    commands = []
+    request, storage = await _launched(
+        tmp_path, commands, disposableScratch={"regenerable": True}
+    )
+    (storage.scratch / "generated").write_bytes(b"temp")
+    backend = _backend(tmp_path, commands)
+    request.publication = AuxiliaryOutcome(state="failed")
+    assert (await backend.cleanup(request)).cleanup_succeeded is False
+    assert (storage.scratch / "generated").read_bytes() == b"temp"
+    request.publication = AuxiliaryOutcome(state="succeeded")
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+    assert not storage.root.exists()
+
+
+@pytest.mark.parametrize("workspace_path", ["../required", "/absolute", ".git/objects"])
+def test_workspace_scratch_rejects_unsafe_declarations(workspace_path):
+    with pytest.raises(ValueError):
+        ContainerJobSpec.model_validate(_spec(
+            inputAttachments=None, disposableScratch={
+                "regenerable": True, "workspacePath": workspace_path,
+            },
+        ))
+
+
+@pytest.mark.asyncio
+async def test_workspace_scratch_keeps_data_until_all_job_containers_are_absent(tmp_path):
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    backend = _backend(tmp_path, commands)
+    await backend.create_container(request)
+    storage = attachments.storage_for(tmp_path, JOB_ID)
+    (storage.scratch / "intermediate").write_bytes(b"temporary")
+    request.terminal_state = "succeeded"
+    request.publication = AuxiliaryOutcome(state="succeeded")
+
+    async def consumer_present(args):
+        if tuple(args)[:2] == ("ps", "-aq"):
+            return 0, b"another-job-container-instance\n", b""
+        return await _runner(commands)(args)
+
+    assert (await _backend(
+        tmp_path, commands, command_runner=consumer_present
+    ).cleanup(request)).cleanup_succeeded is False
+    assert (storage.scratch / "intermediate").exists()
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+
+
+@pytest.mark.parametrize("overrides", [
+    {"outputs": [{"name": "evidence", "relativePath": "generated/required.json"}]},
+    {"caches": [{"cacheRef": "shared", "target": "/workspace/generated/cache"}]},
+    {"caches": [{"cacheRef": "shared", "target": "/workspace/./generated"}]},
+])
+def test_workspace_scratch_refuses_required_output_and_cache_overlap(overrides):
+    with pytest.raises(ValueError, match="overlap"):
+        ContainerJobSpec.model_validate(_spec(
+            inputAttachments=None,
+            disposableScratch={"regenerable": True, "workspacePath": "generated"},
+            **overrides,
+        ))
+
+
+@pytest.mark.asyncio
+async def test_stale_create_cannot_reopen_released_scratch(tmp_path):
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    backend = _backend(tmp_path, commands)
+    await backend.create_container(request)
+    request.terminal_state = "succeeded"
+    request.publication = AuxiliaryOutcome(state="succeeded")
+    assert (await backend.cleanup(request)).cleanup_succeeded
+    with pytest.raises(attachments.AttachmentStorageError, match="already closed"):
+        await backend.create_container(request)
+    assert sum(command[0] == "create" for command in commands) == 1
+
+
+@pytest.mark.asyncio
+async def test_workspace_scratch_does_not_mount_if_another_claim_exists(tmp_path, monkeypatch):
+    from moonmind.workflows.temporal.runtime.workspace_locators import SandboxWorkspaceRecordStore
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    monkeypatch.setattr(
+        SandboxWorkspaceRecordStore, "active_claim_grantees",
+        lambda self, workspace_id: ("other-workflow",),
+    )
+    with pytest.raises(attachments.AttachmentStorageError, match="exclusive owner"):
+        await _backend(tmp_path, commands).create_container(request)
+    assert not any(command[0] == "create" for command in commands)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("volume", [None, "agent_workspaces"])
+async def test_workspace_scratch_uses_independent_attachment_mount_and_restart_fence(
+    tmp_path, volume
+):
+    import subprocess
+    import sys
+
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    backend = _backend(tmp_path, commands, workspace_volume_name=volume)
+    await backend.create_container(request)
+    storage = attachments.storage_for(tmp_path, JOB_ID)
+    workspace = _workspace(request)
+    mounts = _mounts(commands)
+    if volume:
+        assert f"type=volume,src={volume},dst=/workspace,volume-subpath=temporal_sandbox/run-1/repo" in mounts
+        assert f"type=volume,src={volume},dst=/workspace/generated,volume-subpath={storage.relative}/scratch" in mounts
+    else:
+        assert f"type=bind,src={workspace},dst=/workspace" in mounts
+        assert f"type=bind,src={storage.scratch},dst=/workspace/generated" in mounts
+    (storage.scratch / "intermediate").write_bytes(b"derived")
+    request.terminal_state = "succeeded"
+    request.publication = AuxiliaryOutcome(state="succeeded")
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+    # A fresh interpreter has no in-process lock state. It must observe the
+    # persisted terminal barrier rather than re-admitting stale launch work.
+    code = """
+import asyncio
+from pathlib import Path
+import sys
+from moonmind.workflows.temporal import container_job_attachments as attachments
+async def check():
+    storage = attachments.storage_for(Path(sys.argv[1]), sys.argv[2])
+    async with attachments.scratch_locked(storage) as fence:
+        try:
+            attachments.ensure_scratch_open(fence)
+        except attachments.AttachmentStorageError:
+            return
+        raise AssertionError("closed scratch reopened after restart")
+asyncio.run(check())
+"""
+    subprocess.run([sys.executable, "-c", code, str(tmp_path), JOB_ID], check=True)
+    assert not storage.root.exists()
+    assert (workspace / "generated").is_dir()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspace", [False, True])
+@pytest.mark.parametrize("size", [None, 64])
+async def test_terminal_cancel_before_creation_fences_stale_launch(tmp_path, workspace, size):
+    commands = []
+    if workspace:
+        request = _workspace_scratch_request(tmp_path)
+        if size is not None:
+            request.request.spec.disposable_scratch.size_mib = size
+    else:
+        declaration = {"regenerable": True}
+        if size is not None:
+            declaration["sizeMiB"] = size
+        request = _request(tmp_path, disposableScratch=declaration)
+    request.terminal_state = "canceled"
+    request.publication = AuxiliaryOutcome(state="failed")
+    backend = _backend(tmp_path, commands)
+    assert not attachments.storage_for(tmp_path, JOB_ID).root.exists()
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+    with pytest.raises(attachments.AttachmentStorageError, match="already closed"):
+        await backend.create_container(request)
+    assert not any(command[0] == "create" for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_tmpfs_attachment_terminal_cleanup_also_fences_stale_launch(tmp_path):
+    commands = []
+    request, _ = await _launched(
+        tmp_path, commands, disposableScratch={"regenerable": True, "sizeMiB": 64}
+    )
+    request.publication = AuxiliaryOutcome(state="succeeded")
+    backend = _backend(tmp_path, commands)
+    assert (await backend.cleanup(request)).cleanup_succeeded is True
+    with pytest.raises(attachments.AttachmentStorageError, match="already closed"):
+        await backend.create_container(request)
+
+
+@pytest.mark.asyncio
+async def test_workspace_claim_mutex_stays_held_during_daemon_create(tmp_path):
+    import fcntl
+    from moonmind.workflows.temporal.runtime.workspace_locators import SandboxWorkspaceRecordStore
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    store = SandboxWorkspaceRecordStore(tmp_path)
+    lock_path = store._claims_dir("run-1").with_suffix(".claims.lock")
+
+    async def probe(args):
+        if args[0] == "create":
+            fd = os.open(lock_path, os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+        return await _runner(commands)(args)
+
+    await _backend(tmp_path, commands, command_runner=probe).create_container(request)
+    assert any(command[0] == "create" for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_late_workspace_data_refuses_nested_mount(tmp_path, monkeypatch):
+    commands = []
+    request = _workspace_scratch_request(tmp_path)
+    backend = _backend(tmp_path, commands)
+    original = backend._prepare_workspace_scratch
+
+    def late_entry(request):
+        storage = original(request)
+        (_workspace(request) / "generated" / "late.bin").write_bytes(b"keep")
+        return storage
+
+    monkeypatch.setattr(backend, "_prepare_workspace_scratch", late_entry)
+    with pytest.raises(attachments.AttachmentStorageError, match="empty"):
+        await backend.create_container(request)
+    assert not any(command[0] == "create" for command in commands)
+    assert (_workspace(request) / "generated" / "late.bin").read_bytes() == b"keep"
