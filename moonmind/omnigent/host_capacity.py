@@ -28,9 +28,10 @@ instead of occupying a long-running execution Activity slot (invariant 6).
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Mapping
+from typing import Any, Mapping, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ GENERIC_HOST_ADMISSION_LOCK_KEY = 3878001
 #: provider, credential, host, or repository identity (#3878 AC11).
 LIMITING_LAYER_HOST_CAPACITY = "generic_host_capacity"
 LIMITING_LAYER_COLD_LAUNCH_RATE = "generic_host_cold_launch_rate"
+LIMITING_LAYER_STORAGE_PRESSURE = "storage_pressure"
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,7 @@ class GenericHostCapacityDecision:
     #: Retained for payload compatibility; always False now that there is no
     #: resource-admission layer that could report an unsatisfiable request.
     unsatisfiable: bool = False
+    storage_pressure: Mapping[str, Any] | None = None
 
     def as_payload(self) -> dict[str, Any]:
         """Return the compact, identity-free projection for workflow history."""
@@ -85,6 +88,7 @@ class GenericHostCapacityDecision:
             "coldLaunchWindowSeconds": self.cold_launch_window_seconds,
             "retryAfterSeconds": self.retry_after_seconds,
             "unsatisfiable": self.unsatisfiable,
+            **({"storagePressure": dict(self.storage_pressure)} if self.storage_pressure is not None else {}),
         }
 
     @property
@@ -93,6 +97,10 @@ class GenericHostCapacityDecision:
 
         if self.admitted:
             return "Generic host capacity is available."
+        if self.limiting_layer == LIMITING_LAYER_STORAGE_PRESSURE:
+            evidence = self.storage_pressure or {}
+            return (f"Waiting for storage headroom; limiting filesystem={evidence.get('limitingFilesystem')}; "
+                    f"workspace_free_bytes={evidence.get('workspaceFreeBytes')}; host_free_bytes={evidence.get('hostFreeBytes')}.")
         if self.limiting_layer == LIMITING_LAYER_COLD_LAUNCH_RATE:
             return (
                 "Waiting for generic host cold-launch capacity; "
@@ -171,6 +179,7 @@ class GenericHostCapacityAdmission:
         cold_launch_burst: int,
         cold_launch_window_seconds: int,
         read_settings_override: bool = False,
+        storage_pressure_checker: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         if host_capacity < 1:
             raise ValueError("host_capacity must be positive")
@@ -183,6 +192,7 @@ class GenericHostCapacityAdmission:
         self._cold_launch_burst = cold_launch_burst
         self._cold_launch_window_seconds = cold_launch_window_seconds
         self._read_settings_override = read_settings_override
+        self._storage_pressure_checker = storage_pressure_checker
 
     @classmethod
     def from_environment(
@@ -198,8 +208,12 @@ class GenericHostCapacityAdmission:
             generic_host_cold_launch_window_seconds,
         )
 
+        from moonmind.workflows.temporal.runtime.docker_storage_maintenance import DockerStorageMaintenanceConfig, observe_storage_pressure
+        source = os.environ if env is None else env
+        storage_config = DockerStorageMaintenanceConfig.from_env(source) if source.get("MOONMIND_AGENT_RUNTIME_STORE") else None
         return cls(
             session_factory=session_factory,
+            storage_pressure_checker=(lambda: observe_storage_pressure(storage_config).to_dict()) if storage_config else None,
             host_capacity=generic_host_capacity(env=env),
             cold_launch_burst=generic_host_cold_launch_burst(env=env),
             cold_launch_window_seconds=(
@@ -410,13 +424,19 @@ class GenericHostCapacityAdmission:
                 cold_launch_window_seconds=self._cold_launch_window_seconds,
                 retry_after_seconds=0,
             )
-        return evaluate_generic_host_capacity(
+        decision = evaluate_generic_host_capacity(
             active_hosts=active_hosts,
             recent_cold_launches=recent_cold_launches,
             host_capacity=effective_capacity,
             cold_launch_burst=self._cold_launch_burst,
             cold_launch_window_seconds=self._cold_launch_window_seconds,
         )
+        if self._storage_pressure_checker is not None:
+            evidence = self._storage_pressure_checker()
+            decision = replace(decision, storage_pressure=evidence)
+            if evidence.get("critical") is True:
+                decision = replace(decision, admitted=False, limiting_layer=LIMITING_LAYER_STORAGE_PRESSURE, retry_after_seconds=30)
+        return decision
 
 
 __all__ = [

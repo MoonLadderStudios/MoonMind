@@ -7,15 +7,25 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import dotenv_values
 
+from api_service.services.registry_authorization import (
+    PrivateImageAuthorizationPolicy,
+    PrivateImageAuthorizationService,
+)
 from moonmind.config.container_backend_settings import (
     LocalImageRecipe,
     resolve_container_backend_settings,
 )
 from moonmind.config.runtime_resources import load_runtime_resources
+from moonmind.schemas.container_job_models import (
+    OwnerIdentity,
+    normalize_image_reference,
+)
 
 
 def _copy_context(source: Path, target: Path) -> None:
@@ -64,7 +74,9 @@ def _atomic_write(path: Path, contents: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def install_runtime_resources(source: Path, project_dir: Path) -> Path:
+def install_runtime_resources(
+    source: Path, project_dir: Path, *, activate: bool = True
+) -> Path:
     """Atomically select installed resources, retaining every previous package.
 
     The stable mount root is never renamed. API and worker bind mounts see the
@@ -143,8 +155,119 @@ def install_runtime_resources(source: Path, project_dir: Path) -> Path:
         # Its normal changed-service apply activates the same immutable package
         # in both processes. A process without that activation identity cannot
         # first-read a staged package before the controller recreates it.
-        _atomic_write(
-            destination / "activation.env",
-            f"MOONMIND_RUNTIME_RESOURCES_DIGEST={identity}\n",
-        )
+        if activate:
+            _atomic_write(
+                destination / "activation.env",
+                f"MOONMIND_RUNTIME_RESOURCES_DIGEST={identity}\n",
+            )
     return retained / "resources.json"
+
+
+@dataclass(frozen=True)
+class PrivateImageAdditionPlan:
+    source_ref: str
+    image: str
+    session_key: str
+    # These are the declared package consumers; the controller still has to
+    # compare the actual rendered/live services.
+    package_consumers: tuple[str, ...]
+
+
+def plan_private_image_addition(
+    installed: Path,
+    proposed: Path,
+    *,
+    owner: OwnerIdentity,
+    policy: PrivateImageAuthorizationPolicy,
+    session_key: str,
+    deployment_env: Mapping[str, str] | None = None,
+) -> PrivateImageAdditionPlan:
+    """Validate the package diff without installation or credential resolution.
+
+    Both manifests and the registry policy must come from the deployment
+    owner. A plan is evidence of configuration compatibility, not authorization
+    to activate or proof that a remote registry can supply the image. The
+    controller must independently establish the installed identity and idle
+    state at apply time.
+    """
+    from moonmind.config.container_backend_settings import RegistryImageSource
+
+    def snapshot(path: Path):
+        env = {**(deployment_env or {}), "MOONMIND_RUNTIME_RESOURCES_FILE": str(path)}
+        return load_runtime_resources(env), resolve_container_backend_settings(env)
+
+    old, old_settings = snapshot(installed)
+    new, new_settings = snapshot(proposed)
+    old_sources = {row["sourceRef"]: row for row in old.image_sources}
+    new_sources = {row["sourceRef"]: row for row in new.image_sources}
+    additions = new_sources.keys() - old_sources.keys()
+    ref = new.environment.get(session_key)
+    already_installed = (
+        not additions and ref in old_sources and old.environment == new.environment
+    )
+    if (
+        not already_installed
+        and additions != {ref}
+        or any(new_sources.get(k) != v for k, v in old_sources.items())
+        or old.cache_sources != new.cache_sources
+        or old.service_connections != new.service_connections
+    ):
+        raise ValueError(
+            "The proposed package must preserve all existing resources and add exactly one image source."
+        )
+    projected_keys = (
+        (deployment_env or {})
+        .get("MOONMIND_MANAGED_SESSION_NON_SECRET_ENV_KEYS", "")
+        .split(",")
+    )
+    if session_key in {key.strip() for key in projected_keys}:
+        raise ValueError("The session reference is shadowed by a deployment setting.")
+    if not already_installed and (
+        session_key in old.environment
+        or new.environment != {**old.environment, session_key: ref}
+    ):
+        raise ValueError(
+            "The proposed package must preserve existing session settings and add only the new source reference."
+        )
+    for key in old_sources:
+        old_recipe = old_settings.image_source(key)
+        new_recipe = new_settings.image_source(key)
+        if isinstance(old_recipe, LocalImageRecipe):
+            if not isinstance(new_recipe, LocalImageRecipe) or _package_digest(
+                old_recipe.context_root
+            ) != _package_digest(new_recipe.context_root):
+                raise ValueError("An existing local image context changed.")
+    source = new_settings.image_source(ref)
+    declaration = new_sources[ref]
+    if (
+        not isinstance(source, RegistryImageSource)
+        or source.image != declaration["image"]
+        or source.registry_credential_ref != declaration.get("registryCredentialRef")
+    ):
+        raise ValueError("The additive image is not the effective registry source.")
+    if not already_installed and any(
+        item.source_ref == ref for item in old_settings.image_sources
+    ):
+        raise ValueError(
+            "The source reference already exists in deployment configuration."
+        )
+    normalized = normalize_image_reference(source.image)
+    if normalized.digest is None or not source.registry_credential_ref:
+        raise ValueError(
+            "A private source requires an immutable digest and registry credential reference."
+        )
+    authorization = PrivateImageAuthorizationService(policy).authorize_reference(
+        owner=owner,
+        image=source.image,
+        credential_ref=source.registry_credential_ref,
+    )
+    if not authorization.authorized:
+        raise ValueError(
+            "The existing registry grant does not admit the requested image."
+        )
+    return PrivateImageAdditionPlan(
+        ref,
+        source.image,
+        session_key,
+        () if already_installed else ("api", "temporal-worker-agent-runtime"),
+    )

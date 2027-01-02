@@ -907,6 +907,7 @@ def test_mm_949_config_from_env_normalizes_artifact_root_and_caps() -> None:
             "MOONMIND_MANAGED_RUNTIME_JANITOR_ENABLED": "1",
             "MOONMIND_MANAGED_RUNTIME_JANITOR_DRY_RUN": "0",
             "MOONMIND_MANAGED_RUNTIME_WORKSPACE_RETENTION_DAYS": "7",
+            "MOONMIND_MANAGED_RUNTIME_SAVED_TERMINAL_WORKSPACE_RETENTION_DAYS": "9",
             "MOONMIND_MANAGED_RUNTIME_ARTIFACT_RETENTION_DAYS": "11",
             "MOONMIND_MANAGED_RUNTIME_RECORD_RETENTION_DAYS": "13",
             "MOONMIND_MANAGED_RUNTIME_JANITOR_GRACE_SECONDS": "17",
@@ -920,6 +921,7 @@ def test_mm_949_config_from_env_normalizes_artifact_root_and_caps() -> None:
     assert config.dry_run is False
     assert config.artifact_root == root / "artifacts"
     assert config.workspace_retention == timedelta(days=7)
+    assert config.saved_terminal_workspace_retention == timedelta(days=9)
     assert config.artifact_retention == timedelta(days=11)
     assert config.record_retention == timedelta(days=13)
     assert config.grace == timedelta(seconds=17)
@@ -936,6 +938,7 @@ def test_managed_runtime_cleanup_config_has_operational_defaults() -> None:
         assert config.enabled is True
         assert config.dry_run is False
         assert config.workspace_retention == timedelta(days=7)
+        assert config.saved_terminal_workspace_retention == timedelta(days=3)
         assert config.artifact_retention == timedelta(days=7)
         assert config.record_retention is None
         assert config.grace == timedelta(hours=1)
@@ -1021,3 +1024,13 @@ def test_managed_runtime_cleanup_true_boolean_overrides(value: str) -> None:
 
     assert enabled.enabled is True
     assert dry_run.dry_run is True
+
+
+def test_host_pressure_watermark_is_independent_of_guest_fallback() -> None:
+    high = "MOONMIND_DOCKER_HOST_STORAGE_HIGH_WATERMARK_PERCENT"
+    critical = "MOONMIND_DOCKER_HOST_STORAGE_CRITICAL_WATERMARK_PERCENT"
+    guest = "MOONMIND_DOCKER_STORAGE_CRITICAL_WATERMARK_PERCENT"
+    assert ManagedRuntimeCleanupConfig.from_env({critical: "97", guest: "lots"}).host_critical_watermark_percent == 97
+    for invalid in ("0", "100", "90", "lots"):
+        assert ManagedRuntimeCleanupConfig.from_env({critical: invalid}).host_critical_watermark_percent == 95
+    assert ManagedRuntimeCleanupConfig.from_env({high: "95", critical: "95"}).host_critical_watermark_percent == 95

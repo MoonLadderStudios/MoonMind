@@ -718,7 +718,7 @@ _OCCURRENCE_PLAN = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("start", ["scheduled", "recorded", "manual"])
+@pytest.mark.parametrize("start", ["scheduled", "recorded", "manual", "deferred"])
 async def test_scheduled_occurrence_binds_its_admitted_plan_before_planning(
     mock_run_environment, monkeypatch, start
 ):
@@ -740,6 +740,8 @@ async def test_scheduled_occurrence_binds_its_admitted_plan_before_planning(
             admissions.append(deepcopy(args[0]))
             if start == "recorded":
                 return {"disposition": "recorded", "reason": "policy inactive"}
+            if start == "deferred":
+                return {"disposition": "deferred", "reason": "auth_expired"}
             return {
                 "disposition": "admitted",
                 "omnigentExecutionPlan": _OCCURRENCE_PLAN,
@@ -792,6 +794,11 @@ async def test_scheduled_occurrence_binds_its_admitted_plan_before_planning(
                 task_queue="test-task-queue-occurrence",
             )
 
+    if start == "deferred":
+        assert result["status"] == "deferred"
+        assert stages == []
+        assert len(admissions) == 1
+        return
     assert result["status"] == "success"
     expected_plan, expected_skills = (
         (_OCCURRENCE_PLAN, "art_occurrence_skills")

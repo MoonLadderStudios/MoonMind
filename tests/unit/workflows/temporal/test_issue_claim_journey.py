@@ -161,6 +161,17 @@ async def journey(tmp_path, monkeypatch, request):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             issue_state = state["extra_state"] if "/issues/3971/" in self.path else state
+            if self.path == "/graphql" and state.get("native_closure"):
+                self.respond({"data": {"repository": {"issue": {
+                    "number": 3970,
+                    "repository": {"nameWithOwner": repository},
+                    "state": state.get("state", "open").upper(),
+                    "stateReason": "COMPLETED", "viewerCanReopen": True,
+                    "labels": {"nodes": [{"name": label} for label in state["labels"]],
+                               "pageInfo": {"hasNextPage": False}},
+                    "timelineItems": {"nodes": [state["native_closure"]]},
+                }}}})
+                return
             if self.path.endswith("/comments"):
                 state["posts"] += 1
                 comment = {
@@ -186,6 +197,11 @@ async def journey(tmp_path, monkeypatch, request):
 
         def do_PATCH(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/issues/3970") and payload == {"state": "open"}:
+                state["reopens"] = state.get("reopens", 0) + 1
+                state["state"] = "open"
+                self.respond(self.issue())
+                return
             if "/issues/comments/" not in self.path:
                 self.respond({}, 404)
                 return
@@ -387,6 +403,65 @@ async def test_post_merge_status_uses_the_claimants_connection(journey, monkeypa
     assert disclosure_reader.await_args.kwargs["admitted_workflow_id"] == "parent"
     assert result.outputs["confirmedState"] == "closed"
     assert set(state["labels"]) == {"bug", "status: done"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False])
+async def test_unverified_native_close_restores_only_claimed_issue(journey, monkeypatch, native):
+    from unittest.mock import AsyncMock
+    from moonmind.workflows.temporal.github_issue_attempts import parse_attempt_comment
+
+    state, service, sessions = journey
+    repo = "example/repo"
+    inputs = {"repository": repo, "issueNumber": 3970}
+    context = {"execution_owner": "default/parent", "admittedWorkflowId": "parent"}
+    brief = await tools.load_github_issue_preset_brief(inputs, context, github_service_factory=lambda: service)
+    assert brief.status == "COMPLETED"
+    head, merge = "a" * 40, "b" * 40
+    url = f"https://github.com/{repo}/pull/7"
+    review = await tools.update_github_issue_status(
+        {**inputs, "mode": "code_review", "requireVerification": False},
+        {**context, "previousOutputs": {"pullRequestUrl": url, "headSha": head, "baseBranch": "main"}},
+        github_service_factory=lambda: service,
+    )
+    assert review.status == "COMPLETED", review.outputs
+    state.update(state="closed", native_closure={
+        "__typename": "ClosedEvent", "id": "closed-3970", "stateReason": "COMPLETED",
+        "closer": {"__typename": "PullRequest", "number": 7,
+                   "repository": {"nameWithOwner": repo}, "mergeCommit": {"oid": merge}}
+        if native else None,
+    })
+    monkeypatch.setattr(service, "read_pull_request", AsyncMock(return_value={
+        "number": 7, "title": "Implement #3970", "body": "Closes #3970",
+        "state": "closed", "merged": True, "merge_commit_sha": merge,
+        "base": {"ref": "main"}, "head": {"ref": "work", "sha": head, "repo": {"full_name": repo}},
+    }))
+    monkeypatch.setattr(service, "read_pull_request_verification_disclosure", AsyncMock(
+        return_value="## Unverified criteria\n\n- AC-2: Needs native render proof. Verifiable by: GPU CI"
+    ))
+    monkeypatch.setattr(service, "read_repository_target", AsyncMock(
+        return_value={"ref": "refs/heads/main", "revision": merge}
+    ))
+    for _ in range(2):
+        result = await tools.update_github_issue_status(
+            {**inputs, "mode": "done"}, context, github_service_factory=lambda: service,
+            merged_pull_request={"repo": repo, "number": 7, "url": url, "headSha": head,
+                                 "headBranch": "work", "baseBranch": "main"},
+        )
+        assert result.status == "FAILED"
+        assert result.outputs["reasonCode"] == "merged_unverified"
+    assert state.get("reopens", 0) == int(native), result.outputs
+    assert state["state"] == ("open" if native else "closed")
+    assert "status: code-review" in state["labels"]
+    receipt = await IssueClaimStore(sessions).get(context["execution_owner"])
+    handoff = parse_attempt_comment(receipt.comment_body).handoff
+    if native:
+        assert handoff.next_action == "verify"
+        assert any("AC-2" in requirement for requirement in handoff.remaining_requirements)
+        assert handoff.pr_head == head
+    else:
+        assert handoff.next_action == "continue_review"
+    assert state["posts"] == 1
 
 
 @pytest.mark.asyncio

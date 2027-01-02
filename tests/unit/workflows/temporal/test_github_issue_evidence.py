@@ -18,6 +18,7 @@ from tests.artifact_access import access_for_test
 from tests.unit.workflows.adapters.test_github_actions_evidence import (
     HEAD,
     REPO,
+    dispatched_fixture,
     failed_job_fixture,
     fixture,
 )
@@ -128,6 +129,34 @@ async def test_collection_persists_materializable_bytes_and_compact_identity(
             payload, artifact_service=service, service=github
         )
         assert repeated["semanticDigest"] == result["semanticDigest"]
+
+
+@pytest.mark.asyncio
+async def test_dispatched_receipt_persists_candidate_and_run_without_pr(monkeypatch, tmp_path):
+    from moonmind.workflows.temporal.activities.github_issue_evidence import collect_github_issue_evidence
+
+    github, _state, requests, receipt = dispatched_fixture(monkeypatch)
+    payload = {"repository": REPO, "headSha": HEAD, "workflowId": "work-1",
+               "runId": "run-1", "dispatchReceipt": receipt, "artifactNames": ["test-proof"]}
+    async with temporal_db(tmp_path) as sessions, sessions() as session:
+        service = TemporalArtifactService(
+            TemporalArtifactRepository(session), store=LocalTemporalArtifactStore(tmp_path / "artifacts"),
+        )
+        result = await collect_github_issue_evidence(payload, artifact_service=service, service=github)
+        repeated = await collect_github_issue_evidence(payload, artifact_service=service, service=github)
+        assert result["status"] == "ready"
+        assert result["semanticDigest"] == repeated["semanticDigest"]
+        _, manifest_bytes = await service.read(
+            artifact_id=result["artifactRef"].removeprefix("artifact://"),
+            access=access_for_test("workflow:work-1"),
+        )
+        manifest = json.loads(manifest_bytes)
+        assert manifest["dispatchReceipt"] == receipt
+        assert manifest["subject"]["revision"] == HEAD
+        assert manifest["prNumber"] is None
+        assert manifest["files"][0]["runId"] == 101
+        assert "verdict" not in manifest and "accepted" not in manifest
+        assert all(request.method == "GET" for request in requests)
 
 
 @pytest.mark.asyncio

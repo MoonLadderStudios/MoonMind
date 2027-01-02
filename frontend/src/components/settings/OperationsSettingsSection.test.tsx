@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '../../utils/test-utils';
+import { act, fireEvent, screen, waitFor, within } from '../../utils/test-utils';
 import { renderWithClient } from '../../utils/test-utils';
 import { OperationsSettingsSection } from './OperationsSettingsSection';
 
@@ -674,6 +674,37 @@ describe('OperationsSettingsSection deployment update card', () => {
     expect(
       await within(card).findByText(/retry accepted by the controller: operation ui-1/i),
     ).toBeTruthy();
+  });
+
+  it.each([false, true])('recovers from controller startup without submitting (installed=%s)', async (installed) => {
+    const controller = {
+      installed,
+      reachable: false,
+      message: 'Controller unavailable. Run ./tools/update-moonmind.sh on the host.',
+    };
+    mockControllerState(controller);
+    vi.useFakeTimers();
+    try {
+      renderOperations();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      const card = screen.getByRole('region', { name: /moonmind update/i });
+      const submit = within(card).getByRole('button', { name: /update moonmind/i }) as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      expect(within(card).getByRole('alert').textContent?.match(/update-moonmind\.sh/g)).toHaveLength(1);
+      controller.installed = true;
+      controller.reachable = true;
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(within(card).queryByRole('alert')).toBeNull();
+      expect(submit.disabled).toBe(false);
+      const stackReads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/stacks/moonmind')).length;
+      expect(stackReads()).toBeGreaterThan(1);
+      const reads = stackReads();
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(stackReads()).toBe(reads);
+      expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports an unreachable controller and does not offer dashboard submission', async () => {

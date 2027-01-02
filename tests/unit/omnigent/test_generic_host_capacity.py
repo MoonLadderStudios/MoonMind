@@ -827,3 +827,18 @@ async def test_from_environment_honors_live_settings_override_and_reset(
     corrupt_fallback = await admission.evaluate()
     assert corrupt_fallback.admitted is False
     assert corrupt_fallback.host_capacity == 1
+
+@pytest.mark.asyncio
+async def test_storage_gate_defers_fresh_hosts_but_not_existing_lease():
+    evidence = {"critical": True, "hostFreeBytes": 0, "workspaceFreeBytes": 200 << 30}
+    factory, _ = _session_factory([0, 0, 0, 0, 0, 0])
+    admission = GenericHostCapacityAdmission(
+        session_factory=factory, host_capacity=8, cold_launch_burst=2,
+        cold_launch_window_seconds=30, storage_pressure_checker=lambda: evidence.copy(),
+    )
+    blocked = await admission.evaluate()
+    assert not blocked.admitted and blocked.limiting_layer == "storage_pressure"
+    assert blocked.storage_pressure == evidence
+    assert (await admission.evaluate(already_allocated=True)).admitted
+    evidence["critical"] = False
+    assert (await admission.evaluate()).admitted

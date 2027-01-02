@@ -726,6 +726,7 @@ async def validate_completion_target(
     source_ref: str,
     expected_ref: str = "",
     read_target: Callable[[str, str], Awaitable[Mapping[str, str]]],
+    require_verified: bool = False,
 ) -> str | None:
     """Validate the terminal declaration against the owning live ref reader.
 
@@ -743,6 +744,10 @@ async def validate_completion_target(
             "Run objective verification with complete acceptance/v1 evidence "
             "before issue completion"
         )
+    if require_verified:
+        missing = [row.requirement_id for row in evidence.evidence if row.unverified]
+        if missing:
+            return "Unverified acceptance criteria remain: " + ", ".join(missing[:20])
     if not source_ref or evidence.scope.source_ref != source_ref:
         return (
             "Verify the original issue scope; "
